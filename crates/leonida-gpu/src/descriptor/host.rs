@@ -2080,7 +2080,12 @@ impl HostHeap {
         ));
         let strides = (!sampler)
             .then(|| {
-                let bytes = u64::from(leonida_shader::emit::SLOT_STRIDES_COUNT) * 4;
+                // R-7 (`LEONIDA_VIEW_ADDRS`): with the switch on, the buffer
+                // also carries two address dwords per slot after the strides
+                // (`SLOT_VIEW_ADDRESSES`), so 3x the slots; otherwise strides only.
+                let slots = u64::from(leonida_shader::emit::SLOT_STRIDES_COUNT);
+                let dwords = if leonida_shader::emit::view_addrs_on() { slots * 3 } else { slots };
+                let bytes = dwords * 4;
                 let (buffer, data) = host.upload_buffer(bytes)?;
                 // SAFETY: the buffer's whole mapping; a live buffer.
                 let gpu = unsafe {
@@ -3242,6 +3247,7 @@ impl HostHeap {
         self.put(index);
         self.clear_twin(index);
         self.write_stride(index, 0);
+        self.write_view_address(index, 0);
         self.keep(index, None);
     }
 
@@ -3502,6 +3508,7 @@ impl HostHeap {
         }
         let (stride, kind) = view.map_or((None, 0), view_stride_and_kind);
         self.write_stride(index, stride.unwrap_or(0) | kind);
+        self.write_view_address(index, view.and_then(view_address).unwrap_or(0));
         let was = if stride.is_some() {
             self.buffers.put(index);
             true
@@ -3525,6 +3532,31 @@ impl HostHeap {
             // single aligned dword: either value is one the slot had, and
             // dynamic slots are exclusively owned until submission finishes).
             unsafe { (*data as *mut u32).add(index as usize).write_volatile(word) };
+        }
+    }
+
+    /// R-7 ([`leonida_shader::emit::view_addrs_on`]): writes the title
+    /// `address` (two dwords) of view-heap slot `index`'s buffer view into the
+    /// host's per-slot table after the strides
+    /// ([`leonida_shader::emit::SLOT_VIEW_ADDRESSES`]), or clears it with 0.
+    /// A no-op when the switch is off: the buffer has no address region then,
+    /// and no shader reads one.
+    #[inline]
+    fn write_view_address(&self, index: u32, address: u64) {
+        use leonida_shader::emit::{SLOT_STRIDES_COUNT, SLOT_VIEW_ADDRESSES};
+        if let Some((_, _, data)) = &self.strides
+            && leonida_shader::emit::view_addrs_on()
+            && index < SLOT_STRIDES_COUNT
+        {
+            let at = (SLOT_VIEW_ADDRESSES + 2 * index) as usize;
+            // SAFETY: inside the mapping (grown to 3 * SLOT_STRIDES_COUNT dwords
+            // when the switch is on); two aligned dwords, the slot exclusively
+            // owned until its submission finishes (as `write_stride`).
+            unsafe {
+                let p = (*data as *mut u32).add(at);
+                p.write_volatile(address as u32);
+                p.add(1).write_volatile((address >> 32) as u32);
+            }
         }
     }
 
@@ -3596,6 +3628,7 @@ impl HostHeap {
         self.put(index);
         self.twin_made(index, kept.is_some() && twinned(view));
         self.write_stride(index, if kept.is_some() { view_stride_word(view) } else { 0 });
+        self.write_view_address(index, if kept.is_some() { view_address(view).unwrap_or(0) } else { 0 });
         self.keep(index, kept.flatten());
         if let (Some(classes), Some(kind)) = (classes, image_class) {
             classes.lock().unwrap_or_else(|e| e.into_inner()).insert(index, kind);
@@ -3636,6 +3669,7 @@ impl HostHeap {
                     self.image_classes.as_ref().map(|_| &mut image_class),
                 )?;
                 let stride_word = view_stride_word(&view);
+                let view_address = view_address(&view).unwrap_or(0);
                 let listed = Listed {
                     kind: crate::draw::view_kind(&view),
                     texture: is_texture_view(&view),
@@ -3643,7 +3677,7 @@ impl HostHeap {
                     tabled: None,
                 };
                 views.made.insert(
-                    words, ListView { view, at, twin, stride_word, kept, image_class, listed },
+                    words, ListView { view, at, twin, stride_word, view_address, kept, image_class, listed },
                 );
             }
             let made = &views.made[&words];
@@ -3655,6 +3689,7 @@ impl HostHeap {
                 self.clear_twin(index);
             }
             self.write_stride(index, made.stride_word);
+            self.write_view_address(index, made.view_address);
             self.keep(index, made.kept.clone());
             if index >= self.count
                 && let (Some(classes), Some(kind)) = (&self.image_classes, made.image_class)
@@ -3685,6 +3720,7 @@ impl HostHeap {
             null_view(self.at(index));
             self.put(index);
             self.write_stride(index, 0);
+            self.write_view_address(index, 0);
         }
         self.clear_twin(index);
         self.keep(index, None);
@@ -3775,6 +3811,7 @@ impl HostHeap {
         // (Bound by its handle, not read by index.)
         self.clear_twin(index);
         self.write_stride(index, 1);
+        self.write_view_address(index, 0);
         self.keep(index, Some(buffer.clone()));
     }
 
@@ -3785,6 +3822,7 @@ impl HostHeap {
         self.put(index);
         self.clear_twin(index);
         self.write_stride(index, 0);
+        self.write_view_address(index, 0);
         self.keep(index, None);
     }
 
@@ -3823,6 +3861,7 @@ impl HostHeap {
         self.put(index);
         self.clear_twin(index);
         self.write_stride(index, 1);
+        self.write_view_address(index, 0);
         self.keep(index, Some(buffer.clone()));
     }
 
@@ -3853,6 +3892,7 @@ impl HostHeap {
         self.put(index);
         self.clear_twin(index);
         self.write_stride(index, 0);
+        self.write_view_address(index, 0);
         self.keep(index, None);
     }
 
@@ -3911,6 +3951,7 @@ impl HostHeap {
         }
         self.twin_made(index, twin.is_some());
         self.write_stride(index, 0);
+        self.write_view_address(index, 0);
         // After the descriptor: what it showed is let go when nothing shows
         // it any more.
         self.keep(index, holds.then(|| buffer.clone()));
@@ -7260,6 +7301,8 @@ struct ListView {
     at: u32,
     twin: bool,
     stride_word: u32,
+    /// R-7: the view's title address, for the per-slot address table.
+    view_address: u64,
     kept: Kept,
     image_class: Option<UintImageView>,
     listed: Listed,

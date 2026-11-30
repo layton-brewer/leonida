@@ -40,6 +40,38 @@ pub const VIEW_SIGNED: u32 = 1 << 30;
 /// Dwords of the [`SLOT_STRIDES`] buffer: heap indices are clamped to it.
 pub const SLOT_STRIDES_COUNT: u32 = 1 << 21;
 
+/// R-7 (`LEONIDA_VIEW_ADDRS`): the dword in the [`SLOT_STRIDES`] buffer where
+/// per-heap-slot view addresses begin, right after the strides. View-heap slot
+/// `i`'s buffer view holds its title address in two dwords: the low 32 bits at
+/// dword `SLOT_VIEW_ADDRESSES + 2 * i`, bits 32 up at the next; 0 when the slot
+/// holds no buffer view. Only filled, and the buffer only grown to hold the
+/// addresses, when the switch is on ([`view_addrs_on`]); the shader reads them
+/// only then. Lets a descriptor the program picks from the heap and reads only
+/// as an address (the shadow-ray family) lower instead of failing.
+pub const SLOT_VIEW_ADDRESSES: u32 = SLOT_STRIDES_COUNT;
+
+/// `LEONIDA_VIEW_ADDRS=1` (R-7): a descriptor the program picks from the view
+/// heap and reads only as an address (the shadow-ray family's heap-picked
+/// buffer views, which otherwise fail to lower) is lowered by reading the
+/// view's title address from the host's per-slot table ([`SLOT_VIEW_ADDRESSES`]).
+/// Off by default: the address lets the program translate, but the picture it
+/// then draws needs an in-game check, so the host only fills the table and the
+/// shader only reads it when this is set. The shader-cache key includes it.
+pub fn view_addrs_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_VIEW_ADDRS.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEONIDA_VIEW_ADDRS").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`view_addrs_on`], for its thread only.
+    pub(super) static TEST_VIEW_ADDRS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// Title memory by address (`resource::MEMORY`): console code reads and
 /// writes through raw 40-bit addresses it takes from root constants,
 /// descriptors and other memory (the ray-tracing structure builder and the

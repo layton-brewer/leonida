@@ -7306,6 +7306,30 @@ impl<'a> Lower<'a> {
                 }
                 return Ok(());
             }
+            // R-7 (`LEONIDA_VIEW_ADDRS`): the same, for a buffer view the code
+            // picks from the view heap by a computed index (the shadow-ray
+            // family) and reads only as an address. The host's per-slot table
+            // holds it ([`Lower::slot_view_address`]); without the switch this
+            // is left to fail below.
+            if super::shader::view_addrs_on()
+                && count <= 4
+                && let Some((lo, hi)) = self.slot_view_address(&Source::Loaded { load: site, first: 0 })?
+            {
+                for k in 0..count {
+                    let reg = Reg::S(code + k as u8);
+                    match k {
+                        0 => self.write(inst, reg, lo, None),
+                        1 => self.write(inst, reg, hi, None),
+                        _ => {
+                            if let Some(v) = inst.write(reg) {
+                                self.vals.insert(v, Val::Missing(OTHER));
+                                self.stale.insert(v);
+                            }
+                        }
+                    }
+                }
+                return Ok(());
+            }
             if std::env::var_os("LEONIDA_DESC_WHY").is_some() {
                 eprintln!(
                     "DESC-WHY {:#x} {} scalar={:?} lane_copied={}",
@@ -8419,6 +8443,54 @@ impl<'a> Lower<'a> {
         let v = self.as_int(f);
         self.strides.insert(key, v);
         Ok(Some(v))
+    }
+
+    /// R-7 ([`view_addrs_on`]): the title address (low, high) of the buffer
+    /// view the program picks from the view heap at `src`, read from the host's
+    /// per-slot table after the strides (two dwords a slot at
+    /// [`super::shader::SLOT_VIEW_ADDRESSES`]). `None` when `src` is not a
+    /// heap-picked (`ResourceHeap`) descriptor: a table's view already reaches
+    /// its address through [`super::shader::USER_VIEW_ADDRESS`].
+    fn slot_view_address(&mut self, src: &Source) -> Result<Option<(V, V)>, Why> {
+        let Source::Loaded { load, first } = src else {
+            return Ok(None);
+        };
+        match self
+            .scalar
+            .get(load)
+            .and_then(|a| self.x.native.layout.get(a.param))
+            .map(|p| p.root)
+        {
+            Some(RootType::ResourceHeap) => {}
+            _ => return Ok(None),
+        }
+        let c = self.cur;
+        let slot = self.heap_index(*load, *first, false)?;
+        // Inside the table whatever the index (lanes that do not run compute
+        // one too): a root view has no bounds of its own.
+        let last = self.s.m.i32(super::shader::SLOT_STRIDES_COUNT - 1);
+        let i32t = self.s.t.i32;
+        let slot = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[slot, last]);
+        self.s.m.tag(slot, Tag::Clamp);
+        // Two dwords a slot: byte (SLOT_VIEW_ADDRESSES + 2 * slot) * 4.
+        let base = self.s.m.i32(super::shader::SLOT_VIEW_ADDRESSES);
+        let one = self.s.m.i32(1);
+        let pair = self.s.m.bin(c, Bin::Shl, slot, one);
+        let dword = self.s.m.bin(c, Bin::Add, base, pair);
+        let two = self.s.m.i32(2);
+        let byte = self.s.m.bin(c, Bin::Shl, dword, two);
+        let h = self.s.root_srv_handle(super::shader::SLOT_STRIDES);
+        let (iu, both, align) = (self.s.m.undef(i32t), self.s.m.i8(3), self.s.m.i32(4));
+        let r = self.s.op(
+            c,
+            "rawBufferLoad.f32",
+            Attr::ReadOnly,
+            self.s.t.res_ret,
+            139,
+            &[h, byte, iu, both, align],
+        );
+        let (lo, hi) = (self.s.m.extract(c, r, 0), self.s.m.extract(c, r, 1));
+        Ok(Some((self.as_int(lo), self.as_int(hi))))
     }
 
     /// The heap index of a descriptor that may differ between lanes,
