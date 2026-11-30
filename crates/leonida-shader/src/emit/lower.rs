@@ -1460,12 +1460,29 @@ fn f16_nearest_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("LEONIDA_F16_NEAREST").is_some_and(|v| v == "1"))
 }
 
+/// `LEONIDA_VMEM_ALIGN4=1`: a dword-or-wider access to title memory or a buffer clears the
+/// two low bits of its final byte address, as the console does in DWORD alignment mode (RDNA2
+/// ISA 8.1.7; a console in UNALIGNED mode reads a dword at any byte, so the two are told apart
+/// by this switch). Off by default: it changes an address computation and is untried in a game
+/// run on this fork. Part of the translation; the shader cache keys on it. Reimplemented on
+/// this tree's lowering from VIctory-NVIDIA 844200e9.
+fn vmem_align4() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_VMEM_ALIGN4.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEONIDA_VMEM_ALIGN4").is_some_and(|v| v == "1"))
+}
+
 #[cfg(test)]
 thread_local! {
     /// A test's choice for [`f16_nearest_on`], for its thread only.
     pub(super) static TEST_F16_NEAREST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// A test's choice for [`filter_3d_on`], for its thread only.
     pub(super) static TEST_FILTER_3D: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// A test's choice for [`vmem_align4`], for its thread only.
+    pub(super) static TEST_VMEM_ALIGN4: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// `LEONIDA_FILTER_3D=1`: a level-0 sample of a 3D texture with an immediate
@@ -3595,6 +3612,17 @@ impl<'a> Lower<'a> {
         (sum, hi)
     }
 
+    /// `byte` with its two low bits cleared, as the console's dword accesses ignore them
+    /// (RDNA2 ISA 7: the two LSBs of the final address are ignored to force DWORD alignment).
+    /// A constant is folded. Only called when [`vmem_align4`] is on.
+    fn align4(&mut self, byte: V) -> V {
+        if let Some(k) = self.s.m.int_value(byte) {
+            return if k & 3 == 0 { byte } else { self.s.m.i32(k as u32 & !3) };
+        }
+        let mask = self.s.m.i32(!3);
+        self.s.m.bin(self.cur, Bin::And, byte, mask)
+    }
+
     /// Title memory at the 40-bit address `lo`, `hi` (`shader.rs`
     /// `SLOT_MEMORY`): the handle of the raw view of the host copy holding
     /// it and the byte in that view. A page without a copy reads zeros
@@ -3767,6 +3795,8 @@ impl<'a> Lower<'a> {
         };
         let (lo, hi) = (word(self, 0)?, word(self, 1)?);
         let (lo, hi) = self.address_plus(lo, hi, i32::from(*offset));
+        // The console drops the two low bits of a dword access's final address.
+        let (lo, hi) = if vmem_align4() { (self.align4(lo), hi) } else { (lo, hi) };
         let guard = self.guard(b, i)?;
         let (i32t, res, void) = (self.s.t.i32, self.s.t.res_ret, self.s.t.void);
         let iu = self.s.m.undef(i32t);
@@ -3968,6 +3998,8 @@ impl<'a> Lower<'a> {
         for first in (0..count).step_by(4) {
             let n = (count - first).min(4);
             let (lo, hi) = self.address_plus(lo, hi, offset + 4 * i32::from(first));
+            // The console drops the two low bits of a dword access's final address.
+            let lo = if vmem_align4() { self.align4(lo) } else { lo };
             let (h, byte) = self.memory(lo, hi, None, false);
             let c = self.cur;
             let mask = self.s.m.i8((1u8 << n) - 1);
@@ -7006,6 +7038,10 @@ impl<'a> Lower<'a> {
         if !matches!(soffset, Operand::Scalar { code: NULL, .. }) {
             let so = self.operand(inst, soffset)?;
             addr = self.s.m.bin(c, Bin::Add, addr, so);
+        }
+        // The console drops the two low bits of a dword access's final address.
+        if vmem_align4() {
+            addr = self.align4(addr);
         }
         if matches!(src, Source::Built { address, .. } if address.param == CODE) {
             // A descriptor built around a table in the code.

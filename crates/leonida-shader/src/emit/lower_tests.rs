@@ -271,6 +271,19 @@ fn the_24_bit_multiplies_lower_both_halves() {
     }
 }
 
+/// `LEONIDA_VMEM_ALIGN4` (dword memory and buffer accesses drop their two low address
+/// bits, as the console does in DWORD alignment mode, RDNA2 ISA 8.1.7): off by default,
+/// and a program still lowers with the align4 path forced on.
+#[test]
+fn vmem_align4_is_off_by_default_and_lowers_with_it_on() {
+    // No override and no env: the switch is off, so the lowering is unchanged.
+    assert!(super::TEST_VMEM_ALIGN4.get().is_none());
+    let was = super::TEST_VMEM_ALIGN4.replace(Some(true));
+    let on = lowers_valu(&[]);
+    super::TEST_VMEM_ALIGN4.set(was);
+    on.expect("a program lowers with LEONIDA_VMEM_ALIGN4 on");
+}
+
 #[test]
 fn buffer_cache_invalidations_lower_as_no_ops() {
     // MUBUF opcode 0x071/0x072 with no data operand: the title asks the

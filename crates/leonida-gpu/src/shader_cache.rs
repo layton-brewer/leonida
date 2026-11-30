@@ -69,6 +69,8 @@ const KEYED: &[&str] = &[
     "LEONIDA_NAN_GUARD",
     // wave32 pixel and vertex programs per half wave (`emit/halves.rs`)
     "LEONIDA_PS_HALVES",
+    // dword memory and buffer accesses clear the two low address bits (`emit/lower.rs`)
+    "LEONIDA_VMEM_ALIGN4",
 ];
 
 fn append_switches(
