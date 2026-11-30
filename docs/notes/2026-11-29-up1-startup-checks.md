@@ -38,6 +38,22 @@ upstream env name `VICTORY_SKIP_CPU_CHECK` was mapped by hand to `LEONIDA_SKIP_C
 and adds a startup-archive filename whose asset-policy status needs the maintainer's review before
 it enters the tree. Left for a later pull request.
 
+## Also considered: 42961e8 (GPU TDR warning) — already present, GPU-scoped
+
+**42961e8** ("GPU: log the TDR settings, and warn when a GPU hang would freeze the PC") reads
+Windows' timeout-detection-and-recovery values (`TdrLevel`, `TdrDelay`, `TdrDdiDelay`) from the
+registry when the host device is made, logs them, and warns when `TdrLevel` is 0 (a GPU hang
+freezes the whole PC instead of ending the run with a device removal) or 1 (a blue screen). It is
+not a CLI startup check: it lives entirely in `crates/leonida-gpu` (a new `tdr.rs`, wired into
+D3D12 device creation in `host.rs`).
+
+It was not ported, for two independent reasons. First, it is already in this tree:
+`crates/leonida-gpu/src/tdr.rs` carries the same `Tdr`/`warning()`/`log()` with the identical
+level-0 "freezes the whole PC" and level-1 "blue screen" warnings. It arrived through the
+VIctory-NVIDIA crate import (`274c188`, `42db14c`), not through U-5. Second, even if it were
+absent, its logic belongs in `leonida-gpu` (GPU init), outside this CLI-startup change's scope, so
+it would be deferred rather than forced into the CLI.
+
 ## Measurement
 
 These are startup-robustness changes (a pre-flight gate and its bypass), not a rendering or
