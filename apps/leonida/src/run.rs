@@ -28,7 +28,8 @@ fn run_title(
     use leonida_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
 
     if execute {
-        check_avx2(has_avx2())?;
+        let skip = std::env::var(SKIP_CPU_CHECK_ENV).ok();
+        check_avx2(has_avx2(), skip.as_deref())?;
     }
     // A title that relaunched itself: the old process must be gone first.
     leonida_hle::modules::lifecycle::wait_for_previous();
@@ -259,15 +260,23 @@ fn has_avx2() -> bool {
     true
 }
 
+/// Set to `1` to run even when AVX2 is not detected, for a CPU emulator such
+/// as Intel SDE that runs AVX2 without reporting it (ported from upstream
+/// VIctory 534e1dd).
+#[cfg(any(windows, test))]
+const SKIP_CPU_CHECK_ENV: &str = "LEONIDA_SKIP_CPU_CHECK";
+
 /// Xbox Series code is built for Zen 2 and uses AVX2 throughout: without it
 /// the title dies on its first such instruction with nothing saying why.
+/// `skip` is the value of `SKIP_CPU_CHECK_ENV`, which bypasses the check.
 #[cfg(any(windows, test))]
-fn check_avx2(has_avx2: bool) -> Result<()> {
+fn check_avx2(has_avx2: bool, skip: Option<&str>) -> Result<()> {
     anyhow::ensure!(
-        has_avx2,
+        has_avx2 || skip == Some("1"),
         "this processor does not support AVX2, which the game needs: it cannot run on this PC. \
          Leonida Legacy needs an Intel processor from 2013 (Haswell) or later, or an AMD \
-         processor from 2015 (Excavator) or later."
+         processor from 2015 (Excavator) or later. Set LEONIDA_SKIP_CPU_CHECK=1 to try anyway \
+         (for example under a CPU emulator such as Intel SDE)."
     );
     Ok(())
 }
@@ -532,14 +541,27 @@ impl LoaderLock {
 mod message_tests {
     use std::path::Path;
 
-    use super::{absent_title_dlls, check_avx2, explain_commit_limit, missing_dlls_message};
+    use super::{
+        SKIP_CPU_CHECK_ENV, absent_title_dlls, check_avx2, explain_commit_limit,
+        missing_dlls_message,
+    };
 
     #[test]
     fn no_avx2_says_the_pc_cannot_run_it() {
-        assert!(check_avx2(true).is_ok());
-        let message = check_avx2(false).unwrap_err().to_string();
+        assert!(check_avx2(true, None).is_ok());
+        let message = check_avx2(false, None).unwrap_err().to_string();
         assert!(message.contains("AVX2"), "{message}");
         assert!(message.contains("Haswell"), "{message}");
+        assert!(message.contains(SKIP_CPU_CHECK_ENV), "{message}");
+    }
+
+    #[test]
+    fn skip_cpu_check_env_bypasses_missing_avx2() {
+        assert!(check_avx2(false, Some("1")).is_ok());
+        assert!(check_avx2(true, Some("1")).is_ok());
+        for skip in [None, Some(""), Some("0"), Some("true")] {
+            assert!(check_avx2(false, skip).is_err(), "{skip:?}");
+        }
     }
 
     #[test]
