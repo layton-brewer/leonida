@@ -8184,9 +8184,9 @@ impl<'a> Lower<'a> {
     /// the host's heap).
     ///
     /// Tables too: a view that does not begin on 16 bytes cannot be raw, and
-    /// a pixel program of the main pass (3711fdad456538a1, stopped at in the
-    /// device losses of runs n03 and n04) reads a structured one of 8 byte
-    /// elements at 8 as raw bytes per lane.
+    /// a pixel program of the main pass (stopped at in the device losses of
+    /// runs n03 and n04) reads a structured one of 8 byte elements at 8 as
+    /// raw bytes per lane.
     fn raw_twin(&mut self, src: &Source, index: V, sampler: bool, props: (u32, u32)) -> (V, bool) {
         // Raw and constant buffers (DXIL resource kinds 11 and 13).
         const RAW: u32 = 11;

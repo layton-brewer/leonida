@@ -67,9 +67,9 @@ fn packed_elements_behind_another_take_the_first_free_dword() {
         usage: 0,
         half: true,
     };
-    // MS_VS_PedTransformPreSkinD_Packed 005fe88ec1bdc0c7 and its pixel
-    // shader 93667197d3d05e1c: TEXCOORD6 is one value at register 4
-    // column 3; parameter 3 (rows 6 and 7) carries it in dword 3.
+    // One packed pedestrian layout and its pixel shader: TEXCOORD6 is one
+    // value at register 4 column 3; parameter 3 (rows 6 and 7) carries it
+    // in dword 3.
     let sig = vec![
         element(1, 2, 0, 4),
         element(2, 3, 0, 4),
@@ -105,7 +105,7 @@ fn packed_elements_behind_another_take_the_first_free_dword() {
     assert_eq!(at(9, 4), Some((10, 0)));
     assert_eq!(at(12, 3), Some((12, 3)));
     assert_eq!(at(12, 4), None);
-    // The common layout (29805d23a495cdf8): TEXCOORD7 is two values at
+    // A common layout: TEXCOORD7 is two values at
     // register 1 columns 2-3; parameter 0 is TEXCOORD0, TEXCOORD1,
     // TEXCOORD7.
     let sig = vec![

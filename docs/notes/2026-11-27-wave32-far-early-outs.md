@@ -49,14 +49,12 @@ Vertex, pixel and mesh counts are the same in all three (14259 of 14259 emitted 
 
 With the switch on:
 
-- `cascadeshadows_rendering:CS_ShadowRenderTiledCascadesAlphaCBPPPC` (f133e35efed2a48a) translates
+- One tiled cascade-shadow compute program (an alpha variant) translates
   and validates. On `main` it fails with "a lane mask exchanged where not every lane runs", and
   its dispatch is dropped in every run.
 - Four programs that `main` translates through approximate local waves (each 32-lane half
   giving its own wave results) take the exact "without skips, scalars followed" form instead,
-  and validate: `CS_ShadowRenderTiledCascadesPPPC` (ce79e9eba7ae0348),
-  `CS_ShadowRenderTiledCascadesCBPPPC` (20b78ee12ecdb57d), `CS_ShadowRenderTiledMiscAlphaPPPC`
-  (fa0bd10a35bfef3c) and `indirect_diffuse_lighting:CS_ResolveVBuffer_Voxels` (a893b565f10994b2).
+  and validate: three more tiled cascade/misc shadow programs and one V-buffer voxel resolve.
   The exact form costs group barriers.
 
 The check that the far branch goes forward changes no title output: with the switch on, all
@@ -78,7 +76,7 @@ Milliseconds a frame:
 | off | 155 | 36.5 | 81.7 | ran its time |
 | on | 143 | 43.4 | 69.4 | ran its time |
 
-`f133e35efed2a48a` translates in game and its dispatch is no longer dropped. One of the two runs
+The alpha cascade-shadow program above translates in game and its dispatch is no longer dropped. One of the two runs
 with the switch lost the device, and a run of the same day without any test switch
 (`perf/thin-line` series) lost it too, so one run does not tell whether the switch is the cause.
 The 143 against 155 ms is within what runs differ by here (about 5 ms, more in this series). All

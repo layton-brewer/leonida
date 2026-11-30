@@ -151,8 +151,8 @@ establish the cause of the washed-out game frames or claim a gameplay or frame-r
 improvement; the switch remains off by default pending paired gameplay measurements.
 
 **R-7: an unread input takes the mode read in its register.**
-`PS_RasterizeWaterVolumeExposedSurface` and the two
-`PS_RasterizeVehicle*InterfaceDepth` read one input of a packed register per
+A water-volume surface pixel program and the two vehicle
+interface-depth ones read one input of a packed register per
 vertex (`attributeAtVertex`, so constant mode), beside an element they never
 read that keeps the linear mode the console's `PSV0` gives the whole
 register. The console does not mix modes; the DXIL validator refused ours
@@ -165,10 +165,10 @@ change. A unit test covers a register read one way, one read two ways (left
 alone) and an unread uint.
 
 **R-7: a level query on an array leaves the slice undefined.**
-`PS_VfxVBuffer_AlphaClip`, `PS_DeferredTextured_AlphaClip` and `PS_MirrorReflectionDeferredTextured_AlphaClip` failed the DXIL validator with "out of bound coord must be undef": `image_get_lod` on a 2D array became a `calculateLOD` that passed the slice as its third coordinate. Only the spatial coordinates are passed now, undef after them; the level does not depend on the slice, so the result is the same.
+Three alpha-clip pixel programs failed the DXIL validator with "out of bound coord must be undef": `image_get_lod` on a 2D array became a `calculateLOD` that passed the slice as its third coordinate. Only the spatial coordinates are passed now, undef after them; the level does not depend on the slice, so the result is the same.
 
 **R-7: buffer view addresses by view heap slot.**
-The 5 `CS_TraceShadowRays_*` compute programs ("a descriptor read only as
+The 5 shadow-ray trace compute programs ("a descriptor read only as
 data") load a buffer descriptor from the view heap at an index they compute
 and only take its address, to walk the memory behind it. The host's table of
 element strides by heap slot (`SLOT_STRIDES`) now goes on after its 2^21
@@ -177,7 +177,7 @@ strides with two dwords per slot, the title address of the slot's buffer view
 whenever the slot is. `view_address` reads it for a descriptor picked from
 the heap, as it took the address from a user-data dword for one in a table.
 The table's upload buffer grows from 8 to 24 MiB per view heap.
-`CS_TraceShadowRays_FullAdaptive` then stopped on "a lane mask holding lanes
+The full-adaptive one then stopped on "a lane mask holding lanes
 elsewhere read as data": the compiler reuses an SGPR that holds a compare's
 mask on one path and a dword from `s_buffer_load` on the other, and masks the
 join as a number. Structurisation took the join for a lane mask; a join with
@@ -201,8 +201,8 @@ them with. On `f3c94ca` that refusal stopped 70 programs (36 pixel, 21 mesh,
 `f3c94ca` shows 61 more programs validated and none failing that passed; the
 6 others then fail with "Container part 'Program Input/Output Signature'
 does not match", the refusal R-7's sort by register (#64) addresses. Not
-fixed: 3 pixel programs (`PS_RasterizeWaterVolumeExposedSurface`,
-`PS_RasterizeVehicle*InterfaceDepth`). A unit test reads back the modes of a
+fixed: 3 pixel programs (the water-volume surface and vehicle
+interface-depth rasterizers). A unit test reads back the modes of a
 `PSV0` written by `psv`.
 
 **R-7: signature rows in the order the DXIL validator expects.**
@@ -233,8 +233,8 @@ which only PowerShell 7 knows; under 5.1 no frame line matched and
 `[char]27`, the same under both.
 
 **R-7: a sampler chosen by control flow between immediate samplers.**
-40 programs (cascade shadows, terrain, `PS_TexturedLit*`,
-`PS_TexturedDeferred`, `PS_PuddleDetect`...) failed with a descriptor
+40 programs (cascade shadows, terrain, textured-lit, textured-deferred,
+puddle-detect pixel programs...) failed with a descriptor
 chosen by control flow: the join was between two immediate samplers (one
 clamping, one wrapping), and `descriptor_phi` only joins heap loads. The
 join now picks a static sampler number; the sample is made with each
@@ -243,8 +243,8 @@ the cost of one more sample per affected read. A join of an immediate and a
 loaded sampler is still refused. All 40 translate and pass the DXIL validator.
 
 **R-7: a lane mask copied back one half at a time.**
-`CS_TransmissionVolumetrics`, `CS_TransmissionVolumetricsSubmerged` and
-`PS_VoxelizeVisiblity` park a 64-bit lane mask in VGPR lanes and read it
+Two transmission-volumetrics compute programs (one submerged) and a
+visibility-voxelize pixel program park a 64-bit lane mask in VGPR lanes and read it
 back with two `v_readlane_b32`, which `ir::unspill` turns into two
 `s_mov_b32`. Structurisation only knew a mask whose halves one instruction
 wrote, so the pair was opaque (an opaque lane mask, or a lane mask holding
@@ -377,7 +377,7 @@ No game files were used in these checks.
 
 **R-7: untranslated shaders counted again; ordered-pixel shaders translate.**
 `leonida translate --list` on this tree: 26,148 programs, 282 failures
-(614 duplicates skipped). 195 are `GS_VoxelizeGeneric` geometry programs
+(614 duplicates skipped). 195 are generic-voxelize geometry programs
 ("an address in an SGPR that is no root parameter"); they drop no draws,
 since only vertex, pixel, compute and mesh programs are translated. 40 are
 "a descriptor chosen by control flow", 29 containers have no DXIL part.
@@ -385,7 +385,7 @@ The 10 "a hardware SGPR input" were pixel shaders that wait for earlier
 waves of overlapping pixels (POPS): they read the SGPR after the primitive
 mask and `src_pops_exiting_wave_id`. Both now read as "no overlap"
 (`shortcut:`: the host orders nothing), and all 10 translate and validate.
-The 5 `CS_TraceShadowRays_*` ("a descriptor read only as data") load a
+The 5 shadow-ray trace programs ("a descriptor read only as data") load a
 buffer view from the resource heap at a computed index and walk the memory
 behind its address; that needs view addresses by heap slot from the host,
 as `SLOT_STRIDES` gives strides (not done).
@@ -1251,7 +1251,7 @@ Notes for this card:
 - The shader warm-up is not optional on this card. Without it, the handover from the cutscene to the first room
   produced a black frame at 1 fps, 845–899 ms and 1,029–1,252 draws issued, which reads as R-2. With it, the
   prologue drew at 514–1,064 ms but washed out, which reads as R-3.
-- `leonida translate --list` reports 198 shaders that do not translate on this dump: 195 `GS_VoxelizeGeneric`
+- `leonida translate --list` reports 198 shaders that do not translate on this dump: 195 generic-voxelize
   geometry programs and 3 lane-mask cases, matching the counts above.
 - Working set while the title screens are up: about 5.3 GB, on 16 GB of RAM with a 48 GB commit limit.
 - Build: release profile, commit f0e7a9b.

@@ -597,7 +597,7 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
 /// Emits a program whose earlier stages already ran ([`emit_once`]). A wave64 compute program
 /// that does not translate with the branches that close or leave its loops taken by each host
 /// wave together ([`loops_wave`]) is tried once more without them, as before that step: the
-/// underwater picture's program (`926c46bab3b86bd6`) translated before it and no longer did, so
+/// underwater picture's program translated before it and no longer did, so
 /// its dispatch was dropped and diving showed a field of white flares (#539, #570).
 pub fn emit(
     c: &Container,

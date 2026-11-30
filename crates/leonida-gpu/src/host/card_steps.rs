@@ -16,8 +16,7 @@ use crate::shadow::Shadow;
 /// Why: eleven dispatches a frame (the skinning passes, in two early
 /// submissions) write through a view of the title's whole 174 MB heap, at
 /// places they read out of job records in buffers: no bound of what they
-/// write is known before they ran (frame capture replay2: 17af15c4015cb4b6,
-/// 55679a0547649d0b, 89d08e561897d4e5, fdd56d97a806bcca and three more,
+/// write is known before they ran (frame capture replay2: seven of them,
 /// all through one view at offset 5920 of the title's bindless table). The
 /// title's ring of constants lies in the same heap. One constant buffer of
 /// 480 bytes and one copy of 20 KiB a frame, at a new place of the ring

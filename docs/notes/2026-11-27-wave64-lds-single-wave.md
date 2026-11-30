@@ -9,10 +9,10 @@ silently. Logging each refusal reason showed:
 
 | Shaders | Group | Why `admit` refused |
 |---|---|---|
-| `369cbe906ea72764` | 64x1x1, LDS | `ds_add_rtn_u32` |
-| `2cc4c197ee29e291` | 64 threads | `buffer_atomic_add`, then `image_atomic_or` |
-| `5dc3b25986622949`, `6f225b641c5b0708`, `926c46bab3b86bd6` | 8x8x1, LDS | `ds_min_u32`/`ds_max_u32`, then `s_setreg_imm32_b32 hwreg(MODE, 2, 2), 0` |
-| `2da4beb386509b77`, `02384a60fda6f2d0`, `6b82bc7d22016cb5` | 256, 128 and 1024 threads with LDS | multi-wave LDS (out of scope) |
+| 1 | 64x1x1, LDS | `ds_add_rtn_u32` |
+| 1 | 64 threads | `buffer_atomic_add`, then `image_atomic_or` |
+| 3 | 8x8x1, LDS | `ds_min_u32`/`ds_max_u32`, then `s_setreg_imm32_b32 hwreg(MODE, 2, 2), 0` |
+| 3 | 256, 128 and 1024 threads with LDS | multi-wave LDS (out of scope) |
 
 A 64-thread group is one original Wave64, replayed once (`wave_count() == 1`) on a `[64, 1, 1]`
 physical group, so its dispatch shape and its LDS stay the original's:

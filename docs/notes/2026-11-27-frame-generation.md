@@ -81,7 +81,7 @@ Streamline down, which upstream found avoids a fast fail (0xC0000409) at exit.
   markers. A present with no new upscaling (menus, loads) switches frame generation off and
   clears the tags.
 - **The interface**: on Series X the title blends its interface over the frame with one
-  triangle (shaders `0602c2384acbb3b2` and `a78d088fa55aa495`, from upstream's frame listings).
+  triangle (two interface-blend shaders).
   In front of that draw, when its one target is a texture the title presented before, the
   target is copied into one of two textures of ours, and the present of that texture tags the
   copy as the colour without the interface. Other pipelines that draw into a presented texture

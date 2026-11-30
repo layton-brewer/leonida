@@ -4016,8 +4016,8 @@ impl State {
         // X32_TYPELESS_G8X24_UINT, X24_TYPELESS_G8_UINT, or a 2D view of plane
         // 1) is no depth: the estimate made of it puts every point far away
         // with its normal to the camera (flat floors). Seen in the capture
-        // haze2: after the _ReflectiveCaustics variant 34fb51b8a0312e82 the
-        // place (0,464) named #6481's stencil plane.
+        // haze2: after one miss-program variant the usual depth place
+        // (0,464) named a texture's stencil plane.
         // (The description's words are D3D12_SHADER_RESOURCE_VIEW_DESC's: its
         // union starts at word 4, so a 2D view's plane is word 6; word 5 is
         // its levels, which run final-3 mistook for the plane.)
