@@ -30,17 +30,25 @@ R-10 switch runs), no device loss and no crash report.
 
 In the opening cutscene on this card, a band of blocky pixel corruption appears
 along the bottom edge of the frame, with smaller colored pixel blocks along the
-left edge. Confirmed in the raw full-resolution frame shot (not a capture/JPEG
-artifact): distinct magenta and blue pixel blocks at the frame edges, unlike the
-rest of the frame which renders correctly.
+left edge — distinct magenta and blue pixel blocks at the frame edges, unlike the
+rest of the frame which renders correctly. It shows in the raw full-resolution
+frame shot, so it is not a JPEG/downscale artifact of the small view copy.
 
-It is intermittent: the capture frame is taken a fixed number of frames after the
-world's first frame, and at ~2-5 fps each run lands on a slightly different
-cutscene instant, so some shots show it and some do not. It appears with the base
-switches on and off and is **not** caused by `LEONIDA_WAVE64_GROUP_WIDE` (an
-earlier R-10 reading that looked switch-caused was confounded by this
+Open question — capture-path or player-visible: the frame shot is written by the
+diagnostics capture (`LEONIDA_CAPTURE_WORLD`), so the shot showing it does not by
+itself prove the live swapchain (what a player sees) shows it. Edge-only
+corruption is also consistent with a capture-path read of the wrong region/stride
+at the frame border. Telling the two apart needs a RenderDoc capture of the
+swapchain / render target, or a live look — not done here.
+
+It is intermittent in the shots: the capture frame is taken a fixed number of
+frames after the world's first frame, and at ~2-5 fps each run lands on a slightly
+different cutscene instant, so some shots show it and some do not. It appears with
+the base switches on and off and is **not** caused by `LEONIDA_WAVE64_GROUP_WIDE`
+(an earlier R-10 reading that looked switch-caused was confounded by this
 intermittency; see that note). Cause unknown — recorded as R-12 for its own
-investigation.
+investigation (first step: a RenderDoc capture to decide capture-path vs
+player-visible).
 
 ## Not covered here
 
