@@ -24,9 +24,57 @@ With the switch off there is no behaviour change: the auto-selection is
 unchanged, so the same programs translate the same way. `LEONIDA_WAVE_WHY`
 (unchanged, already present) still counts what keeps 64-lane waves.
 
-## Measurement
+## Measurement (step 2, RTX 5070, opening cutscene)
 
-None yet: this is the code-only re-home. The before/after cutscene comparison on
-the measurer's card — counts of 64-lane holdouts via `LEONIDA_WAVE_WHY=1`, frame
-figures, and whether the white veil changes — is R-10 step 2, a watched game run,
-done next. Figures and counts only; no game data.
+Watched game runs on an RTX 5070 (base profile, native resolution, series-x,
+diagnostics build, `LEONIDA_WAVE_WHY=1` on every run). Four runs: two with the
+switch off (baseline), two with `LEONIDA_WAVE64_GROUP_WIDE=1`. All four stable —
+no device loss, no crash report.
+
+Counts of 64-lane holdouts over the programs this cutscene exercised (the
+`LEONIDA_WAVE_WHY` holdout line, one per program that keeps a 64-lane wave):
+
+| | holdouts | retries | ended still 64-lane |
+|---|---|---|---|
+| off | 33 | 30 | 18 |
+| on  | 33 | 32 | 18 |
+
+The switch attempts two more lowerings via the group-wide path but leaves the
+same number of programs stuck at 64 lanes: it does not reduce the holdouts for
+this scene. (The earlier all-program coverage figure — do-not-translate 225 → 205
+with the switch on — is over the whole shader set, not this cutscene's subset.)
+
+Frame figures (median ms/frame, steady window, RTX 5070, this cutscene):
+
+| run | off | on |
+|---|---|---|
+| a | 519 (first-run translation outlier) | 201 |
+| b | 210 | 201 |
+
+No frame gain from the switch (off 210 vs on ~201 is within the run-to-run noise;
+the 519 figure is a cold first run and is discounted).
+
+Picture, from the captured frames (looked at locally; shots are game data and stay
+on the measurer's machine):
+
+- No white veil in any run, with the switch off or on. The veil this item set out
+  to fix is not reproduced in this cutscene on this card; off renders the scene
+  correctly.
+- With the switch on, a strip of blocky pixel corruption appears along the bottom
+  edge of the frame, in both on runs and in neither off run. `LEONIDA_WAVE_WHY`
+  was on in all four, so the group-wide switch is the differentiator.
+
+**Verdict:** on this card and scene, `LEONIDA_WAVE64_GROUP_WIDE=1` gives no frame
+gain, fixes no veil (none present), and adds visible corruption — a net negative.
+The switch stays off by default. This PR keeps only the re-home (the switch and its
+diagnostic), not any default change.
+
+### Follow-up candidate (not fixed here)
+
+The bottom-edge corruption under the switch suggests the group-wide pair-meetings
+path (`with_pair_meetings`) mis-lowers some programs on a 32-lane host (NVIDIA):
+the group-wide lowering is reachable but wrong for part of this scene's program
+set. Worth its own row and investigation before the path is pursued further. One
+scene on one card: the veil may still appear elsewhere (a separate note records a
+wave64-on regression on another NVIDIA card), so absence here does not rule it out
+generally — but the switch does not help this scene and harms the picture.
