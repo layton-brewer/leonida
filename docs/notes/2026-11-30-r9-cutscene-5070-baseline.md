@@ -67,10 +67,20 @@ Pinpointing the pass is blocked for now:
   reliably land on the intermittent window shot. Three dump runs caught loading,
   cell-block and gameplay frames (all clean) but not the corrupted window shot.
 
-Clean next step: a small diagnostics-only change to let `LEONIDA_DUMP_TARGETS` fire
-on the world-relative capture frames (the same `world+N` the frame shots already
-use), so one run dumps the window shot's targets; then the first target that shows
-the edge garbage names the pass. No device loss or crash in any of the dump runs.
+Correction: no diagnostics change is needed — `LEONIDA_DUMP_TARGETS` already fires
+on the world-relative frames. `note_target` keys on `listed`, and `listed` is true
+for `world+{2,6,30,80}` and every `LEONIDA_CAPTURE_WORLD_ALSO` offset. So a run
+with `LEONIDA_CAPTURE_WORLD=1`, `LEONIDA_CAPTURE_WORLD_EVERY=1000000` (to drop the
+every-8th-frame flood) and `LEONIDA_CAPTURE_WORLD_ALSO=600` dumps the targets of
+`world+600` — the window shot.
+
+The remaining difficulty is intermittency at the run level: the window shot with
+the corruption has to actually be reached and be the corrupted instant. One such
+run here never reached the world (the key presses did not get past the menus that
+time; only pre-world frames were captured), no device loss. So the method to name
+the pass is in hand; it needs a run that reaches `world+600` on a corrupted
+instant, then the first dumped target that shows the edge garbage names the pass.
+No device loss or crash in any of the dump runs.
 
 It is intermittent in the shots: the capture frame is taken a fixed number of
 frames after the world's first frame, and at ~2-5 fps each run lands on a slightly
