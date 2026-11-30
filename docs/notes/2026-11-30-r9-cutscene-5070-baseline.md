@@ -1,0 +1,50 @@
+# R-9 / P-9: opening-cutscene baseline on an RTX 5070
+
+RTX 5070 12 GB, Ryzen 7 7800X3D, driver 621.40, Windows 11. Diagnostics build,
+`scripts/measure-run.ps1`, series-x, opening cutscene (no `-SkipScenes`), default
+window. Figures are the median of the steady window, over several unattended runs
+on current `main`; shots and logs kept local (figures only here).
+
+## Where the frame goes
+
+| category | ms/frame |
+|---|---|
+| whole frame | ~210 (base switches off) to ~217 (base on) |
+| card (GPU) time | ~149 |
+| preparing (CPU) | ~52 |
+| copying back | ~100 |
+| draws | ~4,800 |
+
+The category times overlap inside the ~210 ms wall-clock frame (copying back runs
+alongside card work), so they do not sum. The two big costs are the card's own
+time (~149 ms) and the copy-back / page work (~100 ms) — consistent with P-4's
+finding that the title's page-mapping copies cost ~32 ms of every cutscene frame.
+The diagnostics build runs near 4.7 fps here; this is the diag build, not a release
+figure, and is useful for the breakdown and for comparisons on the same build, not
+as an absolute frame rate.
+
+Stability: across the opening-cutscene runs on this card (base on and off, and the
+R-10 switch runs), no device loss and no crash report.
+
+## Glitch seen: edge pixel corruption (new row R-12)
+
+In the opening cutscene on this card, a band of blocky pixel corruption appears
+along the bottom edge of the frame, with smaller colored pixel blocks along the
+left edge. Confirmed in the raw full-resolution frame shot (not a capture/JPEG
+artifact): distinct magenta and blue pixel blocks at the frame edges, unlike the
+rest of the frame which renders correctly.
+
+It is intermittent: the capture frame is taken a fixed number of frames after the
+world's first frame, and at ~2-5 fps each run lands on a slightly different
+cutscene instant, so some shots show it and some do not. It appears with the base
+switches on and off and is **not** caused by `LEONIDA_WAVE64_GROUP_WIDE` (an
+earlier R-10 reading that looked switch-caused was confounded by this
+intermittency; see that note). Cause unknown — recorded as R-12 for its own
+investigation.
+
+## Not covered here
+
+No white veil was seen in these runs (contrast the R-10 premise). R-2 (first room
+not drawn after the cutscene) and R-3 (washed-out frames) were not reproduced in
+this set. P-9's 30 fps target is a release-build question; the breakdown above is
+the diag-build cutscene frame.
