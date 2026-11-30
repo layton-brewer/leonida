@@ -40,6 +40,20 @@ pub const VIEW_SIGNED: u32 = 1 << 30;
 /// Dwords of the [`SLOT_STRIDES`] buffer: heap indices are clamped to it.
 pub const SLOT_STRIDES_COUNT: u32 = 1 << 21;
 
+/// `LEONIDA_WAVE64_GROUP_WIDE=1` (R-10): opt in to the group-wide lowering of
+/// console wave64 compute programs whose thread group is several console waves
+/// on a 32-lane host. Each console wave's two host waves then meet on their own
+/// (lower's pair-meetings path) so a per-lane branch around cross-lane or LDS
+/// code is taken wave-wide, instead of keeping a 64-lane wave the card refuses
+/// (a suspected cause of the cutscene white veil on NVIDIA). Off by default; in
+/// the shader-cache key. It forces the group-wide path that the host otherwise
+/// auto-selects only for specific known programs; it does not change that
+/// auto-selection (`emit::widen`, the `groups` argument).
+pub fn group_wide_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEONIDA_WAVE64_GROUP_WIDE").is_some_and(|v| v == "1"))
+}
+
 /// Title memory by address (`resource::MEMORY`): console code reads and
 /// writes through raw 40-bit addresses it takes from root constants,
 /// descriptors and other memory (the ray-tracing structure builder and the
