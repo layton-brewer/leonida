@@ -60,21 +60,26 @@ on the measurer's machine):
 - No white veil in any run, with the switch off or on. The veil this item set out
   to fix is not reproduced in this cutscene on this card; off renders the scene
   correctly.
-- With the switch on, a strip of blocky pixel corruption appears along the bottom
-  edge of the frame, in both on runs and in neither off run. `LEONIDA_WAVE_WHY`
-  was on in all four, so the group-wide switch is the differentiator.
+- A strip of blocky pixel corruption appears along the bottom edge of the frame in
+  several captures. It first looked switch-caused (present in both on runs, absent
+  in both off runs here), but a later baseline on the same card — the P-1 runs,
+  without the wave diagnostic, base on and base off — shows the same corruption
+  with the switch off. So it is **not** attributable to this switch: it is a
+  pre-existing, intermittent cutscene glitch. The capture frame is taken a fixed
+  number of frames after the world's first frame, and at ~2-5 fps each run lands on
+  a slightly different cutscene instant, so whether a given shot shows the corruption
+  varies run to run. Logged as a separate glitch under R-9; whether the group-wide
+  path makes it any worse is unproven with this sample.
 
 **Verdict:** on this card and scene, `LEONIDA_WAVE64_GROUP_WIDE=1` gives no frame
-gain, fixes no veil (none present), and adds visible corruption — a net negative.
-The switch stays off by default. This PR keeps only the re-home (the switch and its
-diagnostic), not any default change.
+gain, does not reduce the 64-lane holdouts, and fixes no veil (none present) — no
+benefit. The switch stays off by default. This PR keeps only the re-home (the
+switch and its diagnostic), not any default change.
 
-### Follow-up candidate (not fixed here)
+### Notes
 
-The bottom-edge corruption under the switch suggests the group-wide pair-meetings
-path (`with_pair_meetings`) mis-lowers some programs on a 32-lane host (NVIDIA):
-the group-wide lowering is reachable but wrong for part of this scene's program
-set. Worth its own row and investigation before the path is pursued further. One
-scene on one card: the veil may still appear elsewhere (a separate note records a
-wave64-on regression on another NVIDIA card), so absence here does not rule it out
-generally — but the switch does not help this scene and harms the picture.
+The bottom-edge cutscene corruption is a pre-existing glitch on this card,
+independent of this switch (see above); it belongs to R-9, not here. One scene on
+one card: the veil may still appear elsewhere (a separate note records a wave64-on
+regression on another NVIDIA card), so absence here does not rule it out generally —
+but the switch does not help this scene.
