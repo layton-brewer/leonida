@@ -34,12 +34,28 @@ left edge — distinct magenta and blue pixel blocks at the frame edges, unlike 
 rest of the frame which renders correctly. It shows in the raw full-resolution
 frame shot, so it is not a JPEG/downscale artifact of the small view copy.
 
-Open question — capture-path or player-visible: the frame shot is written by the
-diagnostics capture (`LEONIDA_CAPTURE_WORLD`), so the shot showing it does not by
-itself prove the live swapchain (what a player sees) shows it. Edge-only
-corruption is also consistent with a capture-path read of the wrong region/stride
-at the frame border. Telling the two apart needs a RenderDoc capture of the
-swapchain / render target, or a live look — not done here.
+Capture-path or player-visible — read from the code (`crates/leonida-gpu/src/capture.rs`
+and the present path in `host.rs`): the capture path is faithful, so the corruption
+is in the real frame, not a capture artifact.
+- The readback copies the whole presented texture with `GetCopyableFootprints` +
+  `CopyTextureRegion` (proper 256-aligned row pitch, full subresource), and the
+  half-size save clamps every row and column to the texture's bounds — no edge
+  over-read in the capture itself.
+- The readback is taken *before* the frame-rate box, F3 panel and F1 menu overlays
+  are drawn (the present path reads back, then draws overlays onto the backbuffer).
+  So the shot is the title's own frame / composed backbuffer, and the edge garbage
+  is in that, not in a capture stride bug.
+- Therefore it is almost certainly player-visible. One caveat: because the shot is
+  the pre-overlay frame, an overlay that happens to sit over the corrupted band on
+  the live screen could hide part of it from a player; the overlays here are small
+  corner boxes, so a full bottom-edge band is unlikely to be masked. A live look or
+  a capture of the final present would remove the caveat.
+
+Next step to pinpoint the pass (no RenderDoc needed): `LEONIDA_DUMP_TARGETS=1` with
+`LEONIDA_CAPTURE_FRAMES` dumps each render target of a frame in first-use order
+(`capture.rs`), so the first dumped target that shows the edge garbage names the
+pass that writes it. (RenderDoc's richer analysis is blocked here anyway: its
+Python bindings are not in the distributed build and must be built from source.)
 
 It is intermittent in the shots: the capture frame is taken a fixed number of
 frames after the world's first frame, and at ~2-5 fps each run lands on a slightly
