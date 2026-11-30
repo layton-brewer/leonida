@@ -77,7 +77,7 @@ console does (no hitch when something is seen for the first time, no late or blu
 
 | ID | Task | Where | Needs |
 |----|------|-------|-------|
-| U-1 | One step from download to playing: build, warm the cache (P-7) and run, with no terminal knowledge needed. | `run-gta6.ps1` | - |
+| U-1 | One step from download to playing: build, warm the cache (P-7) and run, with no terminal knowledge needed. `run-gta6.ps1` now does all three as a labelled flow and catches every error into a plain what-to-do message ([note](docs/notes/2026-11-29-one-step-run.md)); README has plain copy-paste steps. Left: a watched end-to-end run with the game to confirm the flow and each message. | `run-gta6.ps1` | - |
 | U-2 | Fullscreen and borderless window, and a choice of output resolution. | `leonida-gpu` | GPU |
 | U-8 | No hitch when a shader is seen for the first time. Shaders translate on first use, so a new area or effect can stall a frame even with a warm cache. Count the long frames in a run with a cold cache and a warm one, and find which shaders still translate during play. Not measured yet. | `leonida-shader`, `leonida-gpu` | game, GPU |
 | U-9 | Textures load in like on the retail console: no black, blurry or late textures while the camera moves. Compare shots of the same scene a few seconds apart and write down what pops in. Not measured yet; R-8 and P-4 touch the same streaming path. | `leonida-hle` (`xmem`), `leonida-gpu` | game, GPU |

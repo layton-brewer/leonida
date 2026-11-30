@@ -122,13 +122,28 @@ If startup names a missing game DLL, restore that file from your complete copy o
 folder containing the complete installation. Leonida checks required DLLs, including dependencies of other
 DLLs, before running title code.
 
-`run-gta6.ps1` does the build and the run in one step. The program itself selects the frame-rate settings from
-`gpu-profiles.json`, including when launched directly through Wine. It asks for the game folder too, and whether
-to remember it:
+### One step: `run-gta6.ps1`
+
+One script takes you from the downloaded code to playing. You don't need to know Rust, git or the command
+line: open PowerShell in the folder you downloaded, copy the line below in, and press Enter.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\run-gta6.ps1
 ```
+
+It does everything in order, and tells you where it is up to:
+
+1. **Builds** Leonida Legacy (a few minutes the first time).
+2. The first time, **finds your copy of the game** (the folder with `MicrosoftGame.config` in it) or asks you
+   for it, and offers to remember it in `leonida.toml` so it never asks again. Nothing to set by hand.
+3. **Warms up the shader cache** so the game doesn't stutter the first time you play (press Enter for yes). This
+   takes about 1 to 2 minutes the first time and is quick after that. To skip the question, add `-WarmUp yes`
+   (or `-WarmUp no`).
+4. **Starts the game** with the frame-rate settings measured to help your graphics card. The program picks
+   those itself from `gpu-profiles.json`, including when launched through Wine.
+
+If anything goes wrong, it stops and prints a plain message telling you exactly what to do. To use your game
+folder for one run only, add `-GameDir 'D:\Games\GTA VI'`.
 
 To switch between branches and start `run-gta6.ps1` from a window instead, build the launcher once:
 
