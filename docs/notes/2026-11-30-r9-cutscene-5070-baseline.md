@@ -51,11 +51,26 @@ is in the real frame, not a capture artifact.
   corner boxes, so a full bottom-edge band is unlikely to be masked. A live look or
   a capture of the final present would remove the caveat.
 
-Next step to pinpoint the pass (no RenderDoc needed): `LEONIDA_DUMP_TARGETS=1` with
-`LEONIDA_CAPTURE_FRAMES` dumps each render target of a frame in first-use order
-(`capture.rs`), so the first dumped target that shows the edge garbage names the
-pass that writes it. (RenderDoc's richer analysis is blocked here anyway: its
-Python bindings are not in the distributed build and must be built from source.)
+Which scene: dumping whole presented frames across the opening on the RTX 5070
+shows the corruption is specific to the cutscene's window/yard shot (the character
+looking through the frosted window). The cell-block cutscene instants, the first
+gameplay room, and the loading/intro art are all clean. So it is not a general
+edge bug; it is tied to that scene's content (a heavily refracted/blurred window).
+
+Pinpointing the pass is blocked for now:
+- RenderDoc's rich analysis is unavailable: its Python bindings are not in the
+  distributed build and must be built from source (`rdc doctor` confirms).
+- The built-in `LEONIDA_DUMP_TARGETS` dumps each render target of a frame, but only
+  for absolute frame numbers in `LEONIDA_CAPTURE_FRAMES`. The opening's frame
+  numbering shifts by hundreds of frames run to run (the first world frame landed
+  at 1637 in one run and past 1800 in another), so an absolute number cannot
+  reliably land on the intermittent window shot. Three dump runs caught loading,
+  cell-block and gameplay frames (all clean) but not the corrupted window shot.
+
+Clean next step: a small diagnostics-only change to let `LEONIDA_DUMP_TARGETS` fire
+on the world-relative capture frames (the same `world+N` the frame shots already
+use), so one run dumps the window shot's targets; then the first target that shows
+the edge garbage names the pass. No device loss or crash in any of the dump runs.
 
 It is intermittent in the shots: the capture frame is taken a fixed number of
 frames after the world's first frame, and at ~2-5 fps each run lands on a slightly
