@@ -3110,6 +3110,10 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
     // Splitting and joining placeholders changes nothing they show.
     if kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0 {
         leonida_gpu::title_memory_freed(address as usize, size);
+        // P-10: forget write-combined regions in what is released, so memory
+        // freed and taken again outside `xmem` (without the 0x400 bit) no
+        // longer counts as write-combined for `LEONIDA_WC_NO_BACK`.
+        leonida_gpu::write_combined_freed(address as usize, size);
     }
     // SAFETY: the title's own arguments.
     unsafe { VirtualFree(address, size, kind) }

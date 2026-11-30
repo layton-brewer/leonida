@@ -2342,8 +2342,10 @@ pub fn title_memory_write_combined(at: usize, len: usize) {
 }
 
 /// The title let go of `[at, at + len)` (`len` 0: of the allocation at `at`):
-/// write-combined regions in it are forgotten.
-pub(crate) fn write_combined_freed(at: usize, len: usize) {
+/// write-combined regions in it are forgotten. Called from `xmem`'s
+/// `VirtualFree` hook (P-10) so a region freed and taken again outside `xmem`
+/// no longer counts as write-combined.
+pub fn write_combined_freed(at: usize, len: usize) {
     let (at, end) = (at as u64, at.saturating_add(len) as u64);
     let mut all = WRITE_COMBINED.write().unwrap_or_else(|e| e.into_inner());
     all.retain(|&(from, to)| {
