@@ -4862,6 +4862,35 @@ fn buffer_uav(
     Some(Some(shadow.buffer.clone()))
 }
 
+/// Whether the host stores to typed unordered views of `format`. Some hosts
+/// (NVIDIA) remove the device when a UAV is made in a format they cannot store
+/// to, such as `B5G5R5A1_UNORM`. Asked once per format and remembered.
+fn typed_store(format: u32) -> bool {
+    static KNOWN: Mutex<Vec<(u32, bool)>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&(_, ok)) = known.iter().find(|(f, _)| *f == format) {
+        return ok;
+    }
+    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+        Format: DXGI_FORMAT(format as i32),
+        ..Default::default()
+    };
+    let ok = host().is_some_and(|h| {
+        // SAFETY: a plain feature query into a struct of its own size.
+        unsafe {
+            h.device.CheckFeatureSupport(
+                D3D12_FEATURE_FORMAT_SUPPORT,
+                (&raw mut support).cast(),
+                std::mem::size_of_val(&support) as u32,
+            )
+        }
+        .is_ok()
+            && support.Support1.0 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0
+    });
+    known.push((format, ok));
+    ok
+}
+
 /// Whether the host can make a shader (or unordered access) view of
 /// `texture` in `format` (none: the texture's own). The console allows any
 /// view; the host refuses (and removes the device for) views without the
@@ -4904,7 +4933,10 @@ fn fits(texture: &ID3D12Resource, mut format: Option<&mut DXGI_FORMAT>, unordere
     }
     let view = format.as_ref().map_or(0, |f| f.0 as u32);
     if view == 0 {
-        return !typeless;
+        // A UAV in the texture's own format the host cannot store to removes
+        // the device when it is made, so the slot stays null and its writes
+        // drop (upstream VIctory #2462).
+        return !typeless && (!unordered || typed_store(own));
     }
     // A view of a target whose format the host refuses, in the title's
     // format: in the stand-in the host copy has.
@@ -5840,6 +5872,17 @@ fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_store_is_answered_and_remembered() {
+        if host().is_none() {
+            return; // no host GPU
+        }
+        // Every D3D12 host supports typed unordered stores to R32_UINT (42).
+        assert!(typed_store(42));
+        // The answer is remembered, so a second ask matches the first.
+        assert_eq!(typed_store(42), typed_store(42));
+    }
 
     #[test]
     fn uint_image_class_requires_an_exact_native_volume_view() {
