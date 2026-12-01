@@ -45,11 +45,22 @@ already under that one lock, so folding them in changes no locking.
 - `cargo clippy -p leonida-gpu --all-targets -D warnings`: clean.
 - `cargo xtask policy`: ok (the switch has a reader).
 
-## Not measured yet
+## Measured so far (limited)
 
-The frame-time effect of the bitmap (its point is the bad frames where the
-plain scan walks the ring) and whether it is free of the release-timing artifact
-on this fork are not measured here. The switch is off by default; a before/after
-run on a card, watching both the frame figures in the refusing frames and the
-shots for the moving-character artifact, is needed before it could be considered
-for an opt-in profile, let alone a default.
+RTX 5070, Ryzen 7 7800X3D, driver 621.40, diagnostics build, first gameplay
+room with the `nvidia-swap` profile and `LEONIDA_SLOTS_BITMAP=1`: the run
+reached the world, held its frame rate, lost no device and wrote no crash
+report. In both captured frames the character rendered cleanly, with none of the
+on-character see-through or blocky patches the switch is held off for; the only
+blocky patches were at the bottom and left edges, which is the pre-existing
+intermittent edge glitch (R-12), switch-independent. So in these scenes the
+artifact did not reproduce on this fork.
+
+Not resolved: the point of the bitmap is the heavy frames where the plain scan
+walks the ring (tens of thousands of tables a frame, open world), and those are
+not reached by the unattended opening run. The preparing-thread time read a
+little lower with the bitmap (20.8 ms against about 26 ms), but the captured
+scene was lighter (3,977 draws against about 5,350), so that is suggestive, not
+a clean same-scene result. The heavy-frame benefit and the artifact's absence in
+heavy, fast-moving scenes are still unvalidated. The switch stays off by default;
+no opt-in profile or default is proposed until a heavy-scene run confirms both.
