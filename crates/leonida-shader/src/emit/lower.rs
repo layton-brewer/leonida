@@ -1535,13 +1535,14 @@ fn own_bits_on() -> bool {
 /// What the translator was told of the host, for a cache's key: the widest
 /// wave, the view heap's limit, where the raw twins of its views start, what
 /// it writes for the console's own hardware, and the widest pixel wave.
-pub fn host_settings() -> [u32; 5] {
+pub fn host_settings() -> [u32; 6] {
     [
         host_max_wave(),
         super::shader::view_heap_limit(),
         super::shader::raw_views(),
         host_rdna(),
         halves::host_pixel_wave(),
+        u32::from(super::shader::view_heap_compact()),
     ]
 }
 
@@ -8187,6 +8188,30 @@ impl<'a> Lower<'a> {
     /// a pixel program of the main pass (3711fdad456538a1, stopped at in the
     /// device losses of runs n03 and n04) reads a structured one of 8 byte
     /// elements at 8 as raw bytes per lane.
+    /// With view-heap compaction on ([`super::shader::view_heap_compact`]): the
+    /// physical slot title view-heap index `index` maps to, read from the remap
+    /// table ([`super::shader::SLOT_REMAP`]). `index` unchanged when off.
+    fn remap_index(&mut self, index: V) -> V {
+        if !super::shader::view_heap_compact() {
+            return index;
+        }
+        let c = self.cur;
+        // A root view has no bounds of its own; keep the read in the table.
+        let last = self.s.m.i32(super::shader::SLOT_STRIDES_COUNT - 1);
+        let i32t = self.s.t.i32;
+        let clamped = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[index, last]);
+        self.s.m.tag(clamped, Tag::Clamp);
+        let two = self.s.m.i32(2);
+        let byte = self.s.m.bin(c, Bin::Shl, clamped, two);
+        let h = self.s.root_srv_handle(super::shader::SLOT_REMAP);
+        let iu = self.s.m.undef(i32t);
+        let mask = self.s.m.i8(1);
+        let align = self.s.m.i32(4);
+        let r = self.s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, self.s.t.res_ret, 139, &[h, byte, iu, mask, align]);
+        let f = self.s.m.extract(c, r, 0);
+        self.as_int(f)
+    }
+
     fn raw_twin(&mut self, src: &Source, index: V, sampler: bool, props: (u32, u32)) -> (V, bool) {
         // Raw and constant buffers (DXIL resource kinds 11 and 13).
         const RAW: u32 = 11;
@@ -8204,6 +8229,9 @@ impl<'a> Lower<'a> {
                 })
         };
         if first == 0 || sampler || !matches!(props.0 & 0xFF, RAW | CONSTANT) || !src.leaves().iter().all(picked) {
+            // With compaction on, a view-heap slot (not a raw twin, which lies
+            // past the heap) is read at its physical slot from the remap table.
+            let index = if sampler { index } else { self.remap_index(index) };
             return (index, false);
         }
         let c = self.cur;

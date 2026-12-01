@@ -123,6 +123,25 @@ impl Made {
 
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// The remap table of a view heap with compaction on: the LRU allocator and
+/// the upload buffer (a dword per title slot) the shaders read to turn a title
+/// slot into its physical slot.
+struct RemapTable {
+    /// The upload buffer (keeps it alive; lists that read it keep it too).
+    buffer: ID3D12Resource,
+    /// Its GPU address, bound as `SLOT_REMAP`.
+    gpu: u64,
+    /// Its mapping: `title_count` dwords, dword `i` the physical slot of title
+    /// slot `i` (or the null slot).
+    data: usize,
+    /// How many dwords `data` holds (the title's slot count).
+    title_count: u32,
+    /// The physical slot an unmapped title slot reads (the heap's null slot).
+    null_physical: u32,
+    /// The LRU allocator over the physical slots.
+    alloc: Mutex<super::remap::Remap>,
+}
+
 pub(crate) struct HostHeap {
     /// Identity of this host heap instance, checked by [`release`] so a stale
     /// list resetting after a title heap was replaced at the same address does
@@ -201,6 +220,12 @@ pub(crate) struct HostHeap {
     /// (`leonida_shader::emit::SLOT_STRIDES`): an upload buffer of
     /// `SLOT_STRIDES_COUNT` dwords, its GPU address and its mapping.
     strides: Option<(ID3D12Resource, u64, usize)>,
+    /// With view-heap compaction on ([`view_heap_compact`]): the remap table
+    /// (title slot -> physical slot) as an upload buffer the shaders read
+    /// (`leonida_shader::emit::SLOT_REMAP`), its GPU address, its mapping (a
+    /// dword per title slot), and the LRU allocator that fills it. `None`:
+    /// compaction off, an identity mapping (title slot == physical slot).
+    remap: Option<RemapTable>,
     /// Title slots holding buffer views. Such a view gets its host slot
     /// (and its memory a host copy) only when something reads it: a draw
     /// through a table, or [`HostHeap::buffer_slots`] for shaders that pick
@@ -1999,6 +2024,11 @@ pub(crate) fn probe_view_limit() {
             "host view heaps hold {views} views; view indices are clamped to the null slot at the end from the first shader on"
         );
         leonida_shader::emit::set_view_heap_limit(views - 1);
+        // Tell the translator whether the host remaps view-heap indices, so
+        // shaders read the remap table instead of clamping a too-large index.
+        // The switch makes every view heap carry a remap table, so the flag
+        // and the bound table agree.
+        leonida_shader::emit::set_view_heap_compact(view_heap_compact());
     });
 }
 
@@ -2093,6 +2123,9 @@ impl HostHeap {
         };
         let raw = if sampler { 0 } else { leonida_shader::emit::raw_views() };
         let extra = if sampler { 0 } else { dynamic_slots(count, null) };
+        // The title's own slot count, before `count` is clamped to what fits:
+        // with compaction on, the remap maps all of these onto the fitted ones.
+        let title_count = count;
         let (heap, count, size) = if null == 0 {
             match make(count + extra) {
                 Ok(heap) => (heap, count, count + extra),
@@ -2154,6 +2187,29 @@ impl HostHeap {
                 Some((buffer, gpu, data as usize))
             })
             .flatten();
+        // With compaction on and a capped heap: the remap table, every title
+        // slot starting unmapped (reading the null slot) until it is touched.
+        let remap = (!sampler && null != 0 && view_heap_compact())
+            .then(|| {
+                let slots = leonida_shader::emit::SLOT_STRIDES_COUNT;
+                let bytes = u64::from(slots) * 4;
+                let (buffer, data) = host.upload_buffer(bytes)?;
+                // SAFETY: the buffer's whole mapping; a live buffer.
+                let gpu = unsafe {
+                    std::slice::from_raw_parts_mut(data.cast::<u32>(), slots as usize).fill(null);
+                    buffer.GetGPUVirtualAddress()
+                };
+                crate::host::name(&buffer, || "view heap slot remap".to_owned());
+                Some(RemapTable {
+                    buffer,
+                    gpu,
+                    data: data as usize,
+                    title_count,
+                    null_physical: null,
+                    alloc: Mutex::new(super::remap::Remap::new(count, null)),
+                })
+            })
+            .flatten();
         let marks = std::sync::Arc::new(QueueMarks::new(if sampler { 0 } else { count as usize }));
         let h = HostHeap {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -2182,6 +2238,7 @@ impl HostHeap {
             image_classes: (!sampler && uint_images_enabled()).then(Mutex::default),
             too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
             strides,
+            remap,
             buffers: Slots::new(count as usize),
             changed: Slots::new(count as usize),
             textures: Mutex::new(TextureQueue::with_marks(marks.clone())),
@@ -3593,6 +3650,46 @@ impl HostHeap {
         }
     }
 
+    /// With view-heap compaction on: the physical slot that title slot `title`
+    /// maps to, touched (made most recently used, given a physical slot if it
+    /// had none, evicting the least recently used title slot when the cache is
+    /// full). Updates the remap table. Returns `title` unchanged when
+    /// compaction is off (an identity mapping).
+    fn remap_touch(&self, title: u32) -> u32 {
+        let Some(remap) = &self.remap else {
+            return title;
+        };
+        let change = remap.alloc.lock().unwrap_or_else(|e| e.into_inner()).touch(title);
+        let Some(change) = change else {
+            return remap.null_physical;
+        };
+        self.write_remap(remap, change.title, change.physical);
+        if let Some(evicted) = change.evicted {
+            self.write_remap(remap, evicted, remap.null_physical);
+        }
+        change.physical
+    }
+
+    /// Writes `physical` into the remap table at title slot `title`.
+    fn write_remap(&self, remap: &RemapTable, title: u32, physical: u32) {
+        if title < remap.title_count {
+            // SAFETY: inside the mapping (title_count <= SLOT_STRIDES_COUNT
+            // dwords); shaders read it while we write a single aligned dword
+            // behind the allocator's lock.
+            unsafe { (remap.data as *mut u32).add(title as usize).write_volatile(physical) };
+        }
+    }
+
+    /// The GPU address of the remap table (`SLOT_REMAP`), if compaction is on.
+    pub(crate) fn remap_gpu(&self) -> Option<u64> {
+        self.remap.as_ref().map(|r| r.gpu)
+    }
+
+    /// The remap-table buffer, for a list to keep alive while it reads it.
+    pub(crate) fn remap_buffer(&self) -> Option<&ID3D12Resource> {
+        self.remap.as_ref().map(|r| &r.buffer)
+    }
+
     /// Identity of this host heap instance (see [`release`]).
     pub(crate) fn id(&self) -> u64 {
         self.id
@@ -4101,7 +4198,10 @@ impl HostHeap {
     /// if it changed since, and returns the view recorded there. Buffer
     /// views are made only for draws (`for_draw`), which also copy their
     /// data: a host copy of a buffer is made on first use.
-    pub(crate) fn mirror(&self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
+    pub(crate) fn mirror(&self, title: u32, handle: u64, for_draw: bool) -> Option<View> {
+        // With compaction on, the title's slot maps to a physical slot (and the
+        // rest of this works on that physical slot); off, it is the identity.
+        let index = self.remap_touch(title);
         if index >= self.count {
             // Diagnostic (NVIDIA heap cap): the highest title slot past the
             // host heap seen so far.

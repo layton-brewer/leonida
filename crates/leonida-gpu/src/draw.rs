@@ -2459,6 +2459,27 @@ impl State {
     /// writes through a picked unordered access view stays in the host
     /// copy. A list refreshes them where it first runs such a shader;
     /// title writes recorded later in the same list are not seen.
+    /// The GPU address of the bound view heap's remap table (view-heap
+    /// compaction), keeping the buffer alive for `list`. `None` if compaction
+    /// is off. The table is a mapped upload buffer the host writes as it
+    /// assigns physical slots; there is no pass to run.
+    fn heap_remap(&self, list: &HostList) -> Option<u64> {
+        let heap = self
+            .heaps
+            .iter()
+            .filter(|&&h| h != 0)
+            .map(|&h| crate::descriptor::heap(h as This))
+            .find(|h| !h.samplers())?;
+        let host = heap.host()?;
+        let gpu = host.remap_gpu()?;
+        if list.first_use(gpu as usize | 1)
+            && let Some(buffer) = host.remap_buffer()
+        {
+            list.keep(buffer);
+        }
+        Some(gpu)
+    }
+
     fn heap_buffers(&self, list: &HostList) -> Option<u64> {
         let heap = self
             .heaps

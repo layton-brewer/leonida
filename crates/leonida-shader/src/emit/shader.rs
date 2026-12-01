@@ -61,6 +61,10 @@ pub const SLOT_STRIDES_COUNT: u32 = 1 << 21;
 pub const SLOT_MEMORY: u8 = 254;
 /// See [`SLOT_MEMORY`].
 pub const SLOT_FAULTS: u8 = 253;
+/// The root SRV holding the view-heap compaction remap table (dword `i` the
+/// physical slot title slot `i` maps to), read when [`view_heap_compact`] is
+/// on. The same size as [`SLOT_STRIDES`]. See `descriptor::remap`.
+pub const SLOT_REMAP: u8 = 251;
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
 pub const MEMORY_PAGES: u32 = 1 << 21;
 /// In a directory entry's first dword: shaders do not store there by address
@@ -163,6 +167,22 @@ pub fn set_view_heap_limit(null_slot: u32) {
 /// See [`VIEW_LIMIT`]: the null slot shaders translated now clamp view indices to (0: none).
 pub fn view_heap_limit() -> u32 {
     VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether shaders translated now turn a view-heap index into its physical slot
+/// through the [`SLOT_REMAP`] table (view-heap compaction), instead of clamping
+/// a too-large index to the null slot. Part of the shader-cache key.
+static VIEW_COMPACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// See [`VIEW_COMPACT`]: tells the translator whether the host remaps view-heap
+/// indices (compaction on).
+pub fn set_view_heap_compact(on: bool) {
+    VIEW_COMPACT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// See [`VIEW_COMPACT`].
+pub fn view_heap_compact() -> bool {
+    VIEW_COMPACT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Where the host's raw twins of its buffer views start in its view heaps (0: there are none).
