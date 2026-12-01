@@ -13,6 +13,9 @@ use crate::resource::{Memory, PAGEABLE_IIDS};
 #[cfg(windows)]
 pub(crate) mod host;
 
+/// Two-level bitmap allocator for a view heap's dynamic slots (opt-in).
+pub(crate) mod slots;
+
 thread_local! {
     /// Set while this thread runs the pass over textures picked by index
     /// (`crate::draw::State::heap_textures`): its waits for the locks below

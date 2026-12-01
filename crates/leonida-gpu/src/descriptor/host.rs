@@ -175,24 +175,17 @@ pub(crate) struct HostHeap {
     kept: Box<[Mutex<Option<ID3D12Resource>>]>,
     /// Numeric classes of final explicit views in private dynamic slots.
     image_classes: Option<Mutex<std::collections::BTreeMap<u32, UintImageView>>>,
-    /// Where the search for free dynamic slots starts, and which are taken
-    /// (by lists not yet reset).
-    next: Mutex<(u32, Vec<bool>)>,
-    /// How many dynamic slots are free (changed under `next`'s lock): with
-    /// fewer than a table needs, the search is not made. Once the world
-    /// had taken them all, every later table of the frame searched every
-    /// slot before it was refused.
-    free: std::sync::atomic::AtomicU32,
-    /// The shortest table that found no run of free slots since slots were
-    /// last given back (changed under `next`'s lock; `u32::MAX`: none).
-    /// Until something is given back the free runs only shrink, so a table
-    /// of that length or longer is refused without the search. Enough
-    /// slots were free, but in pieces, and every such table walked the
-    /// whole ring before it was refused: 0.33 ms each with 131,072 slots,
-    /// 1.0 s of the recording threads in a frame that refused 3,143 (run
-    /// 45), under the lock all of them need. (A free run that lies across
-    /// the place the search starts from is seen by neither.)
-    too_long: std::sync::atomic::AtomicU32,
+    /// The dynamic slots (view heaps only): which are taken, the next-fit
+    /// search cursor, the free count and the "too long" refusal watermark (a
+    /// table at least as long as the shortest that found no run since slots
+    /// were last given back is refused without a search). Its lock serializes
+    /// every allocation and release. The plain per-slot scan is the default
+    /// (it walked the whole ring before refusing a table: 0.33 ms each with
+    /// 131,072 slots, 1.0 s of the recording threads in a frame that refused
+    /// 3,143). `LEONIDA_SLOTS_BITMAP=1` uses a two-level bitmap allocator
+    /// instead; off by default because its allocation order exposed a
+    /// release-timing bug upstream (see [`super::slots::DynamicSlots`]).
+    slots: Mutex<super::slots::DynamicSlots>,
     /// View heaps: the bytes per element of the buffer view at each title
     /// slot, for shaders that pick a buffer by an index they compute
     /// (`leonida_shader::emit::SLOT_STRIDES`): an upload buffer of
@@ -1820,7 +1813,7 @@ pub(crate) fn slot_story(slot: u32) -> String {
         let mut text = if index < host.count {
             format!("title slot {index}, made from {}", host.describe_slot(index).unwrap_or_default())
         } else {
-            let taken = host.next.lock().unwrap_or_else(|e| e.into_inner()).1.get((index - host.count) as usize).copied();
+            let taken = host.slots.lock().unwrap_or_else(|e| e.into_inner()).is_taken(index - host.count);
             format!("dynamic slot {} (taken {taken:?})", index - host.count)
         };
         if twin {
@@ -2114,10 +2107,8 @@ impl HostHeap {
             waiting: Mutex::default(),
             away: Mutex::default(),
             kept: (0..count + extra).map(|_| Mutex::new(None)).collect(),
-            next: Mutex::new((0, vec![false; extra as usize])),
-            free: std::sync::atomic::AtomicU32::new(extra),
+            slots: Mutex::new(super::slots::DynamicSlots::new(extra)),
             image_classes: (!sampler && uint_images_enabled()).then(Mutex::default),
-            too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
             strides,
             buffers: Slots::new(count as usize),
             changed: Slots::new(count as usize),
@@ -2293,36 +2284,12 @@ impl HostHeap {
         let started = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicAsked, 1);
-        let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        let (next, taken) = &mut *guard;
-        let enough = self.free.load(std::sync::atomic::Ordering::Relaxed) >= n
-            && n < self.too_long.load(std::sync::atomic::Ordering::Relaxed);
-        let n = n as usize;
-        // Search from `next` on, then from the start (extending past cursor by
-        // n - 1 so contiguous runs crossing the cursor are not missed).
-        let cursor = *next as usize;
-        let end = self.dynamic as usize;
-        let second_end = cursor.saturating_add(n.saturating_sub(1)).min(end);
-        let starts = (cursor..end).chain(0..second_end);
-        let mut run = 0;
-        let mut found = None;
-        let mut last = usize::MAX;
-        for at in starts.take(if enough { usize::MAX } else { 0 }) {
-            // A run cannot wrap past the end.
-            if at != last.wrapping_add(1) {
-                run = 0;
-            }
-            last = at;
-            run = if taken[at] { 0 } else { run + 1 };
-            if run == n {
-                found = Some(at + 1 - n);
-                break;
-            }
-        }
-        let Some(first) = found else {
-            if enough {
-                self.too_long.fetch_min(n as u32, std::sync::atomic::Ordering::Relaxed);
-            }
+        let first = self
+            .slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .alloc(n);
+        let Some(first) = first else {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(n, "no free dynamic descriptor slots: a table is not made"));
             #[cfg(feature = "diagnostics")]
@@ -2335,11 +2302,8 @@ impl HostHeap {
         };
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicNs, started.elapsed().as_nanos() as u64);
-        taken[first..first + n].fill(true);
-        self.free.fetch_sub(n as u32, std::sync::atomic::Ordering::Relaxed);
-        *next = ((first + n) % end) as u32;
-        let index = self.count + first as u32;
-        self.clear_image_range(index, n as u32);
+        let index = self.count + first;
+        self.clear_image_range(index, n);
         Some(index)
     }
 
@@ -3544,15 +3508,15 @@ impl HostHeap {
         let Some(at) = first.checked_sub(self.count) else {
             return;
         };
-        let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        let end = (at + n).min(self.dynamic) as usize;
-        if let Some(slots) = guard.1.get_mut(at as usize..end) {
-            let given = slots.iter().filter(|taken| **taken).count() as u32;
-            self.free.fetch_add(given, std::sync::atomic::Ordering::Relaxed);
-            self.too_long.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
-            slots.fill(false);
-            self.clear_image_range(first, (end - at as usize) as u32);
+        if at >= self.dynamic {
+            return;
         }
+        let end = (at + n).min(self.dynamic);
+        self.slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release(at, n);
+        self.clear_image_range(first, end - at);
     }
 
     /// The final native numeric class for a private slot and descriptor kind.
@@ -7137,15 +7101,16 @@ mod tests {
         };
         assert_ne!(a.id(), b.id());
         let first = a.dynamic(2).unwrap();
-        let after_alloc = a.free.load(std::sync::atomic::Ordering::Relaxed);
+        let free = |h: &HostHeap| h.slots.lock().unwrap_or_else(|e| e.into_inner()).free();
+        let after_alloc = free(&a);
         a.release(b.id(), first, 2);
         assert_eq!(
-            a.free.load(std::sync::atomic::Ordering::Relaxed),
+            free(&a),
             after_alloc,
             "releasing with another heap's identity must not free slots"
         );
         a.release(a.id(), first, 2);
-        assert_eq!(a.free.load(std::sync::atomic::Ordering::Relaxed), after_alloc + 2);
+        assert_eq!(free(&a), after_alloc + 2);
     }
 
     #[test]
