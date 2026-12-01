@@ -1976,6 +1976,21 @@ fn view_heap_compact() -> bool {
     *ON.get_or_init(|| std::env::var_os("LEONIDA_VIEW_HEAP_COMPACT").is_some_and(|v| v == "1"))
 }
 
+/// `LEONIDA_VIEW_HEAP_CAP=<n>`: a forced view-heap size for testing view-heap
+/// compaction, so the title's high slot indices overflow it in a reachable
+/// scene (the real NVIDIA cap of ~1,000,000 is only reached in heavy scenes).
+/// With compaction off the overflow shows as dropped surfaces there; with it
+/// on they should be remapped and kept. Keep `n` above the dynamic slots
+/// ([`DYNAMIC`], 2^18) and the live read set (~40,000) so compaction fits; a
+/// few hundred thousand works. Ignored unless it is below what the host fits.
+/// Off by default (no cap beyond the host's own).
+fn view_heap_cap() -> Option<u32> {
+    static CAP: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::env::var("LEONIDA_VIEW_HEAP_CAP").ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n > DYNAMIC)
+    })
+}
+
 /// Picks, once, the null slot at the end of every host view heap and tells
 /// the translator now (`set_view_heap_limit`) instead of when the title's
 /// heap is made: a shader keeps the limit it was translated with, and the
@@ -2006,12 +2021,20 @@ pub(crate) fn probe_view_limit() {
             };
             made.is_ok()
         };
-        let twins = raw_twins() && fits(2 * RAW_TWINS);
+        // Diagnostic (view-heap compaction testing): a forced small cap so the
+        // title's high slot indices overflow the heap in reachable scenes, to
+        // validate compaction. It disables raw twins to keep the addressing
+        // simple; keep it above the dynamic slots (`DYNAMIC`) and the live read
+        // set so compaction can still fit them.
+        let cap = view_heap_cap();
+        let twins = cap.is_none() && raw_twins() && fits(2 * RAW_TWINS);
         if twins {
             leonida_shader::emit::set_raw_views(RAW_TWINS);
         }
         // (The twins lie past the null slot.)
-        let views = if twins {
+        let views = if let Some(cap) = cap {
+            cap
+        } else if twins {
             RAW_TWINS
         } else if fits(UNCAPPED_VIEWS) {
             UNCAPPED_VIEWS

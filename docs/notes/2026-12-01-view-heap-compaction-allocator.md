@@ -80,9 +80,43 @@ held until a heavy-scene run — the current branch's ON path is incomplete here
 read-path redirects above are correct and off-identical; this host-side split is
 the remaining work.
 
-Validation note: the missing-surfaces drop this fixes only shows on the heavy
-scenes that reach the top of the title's ~1.25 M heap, which the unattended
-opening run does not reach (see `2026-12-01-view-heap-past-cap.md`). So an ON
-run can confirm *no regression / no device loss* on reachable scenes, but the
-missing-surfaces fix itself needs a heavy-scene run to confirm. Kept draft,
-off by default, until that run.
+## A reachable test for compaction: `LEONIDA_VIEW_HEAP_CAP`
+
+The real NVIDIA cap (~1,000,000) is only overflowed by a draw reading a slot in
+a heavy scene, which key-only unattended runs do not reach. `LEONIDA_VIEW_HEAP_CAP=<n>`
+(diagnostics build, off by default) forces a smaller view heap so the overflow is
+reachable in the opening. Keep `n` above the dynamic slots (`DYNAMIC`, 2^18) and
+the live read set (~40 K) so compaction can still fit them; a few hundred thousand
+works. It drops raw twins to keep the addressing simple and is part of the
+shader-cache key (it changes the clamp constant), so warm the cache with it set.
+
+Measured, RTX 5070, opening cutscene, `cap = 400000` (so the fitted title region
+is 400 K − `DYNAMIC` ≈ 138 K):
+
+- **Compaction off:** stable, world reached, the picture renders. 259 title
+  writes land past the fitted region (`index` up to 341,598), but all are
+  `for_draw = false` — the title *streams ahead* to high slots it does not yet
+  *draw*. No draw read a dropped slot, so no surface is visibly missing. (This
+  is why a visible missing-surface still needs a genuinely heavy scene: the
+  opening's draws are low-index.)
+- **Compaction on:** no device loss and no crash, and the past-cap drops fall
+  259 → 0 (the overflowing writes are remapped, not dropped) — but the picture
+  is **entirely black**. So the write-remap path runs without crashing, but the
+  host-side addressing is wrong, which the cap makes reproducible in the opening.
+
+So the cap turns the ON-path addressing into a reachable, unattended test (black
+vs renders), without needing a heavy scene. The missing-surfaces *benefit* still
+needs a heavy scene (draws reading sparse high indices), but the device-loss /
+corruption risk — the hard part — is now testable here.
+
+**Primary cause of the black** (to fix first): `heap_buffer_pass` walks
+`buffer_changes()` / `buffer_slots()`, which `note_buffer` fills with the
+**physical** index `mirror` passed it, and calls `look(index)` → `mirror(index)`
+→ `remap_touch(index)`, which treats that physical number as a *title* slot. So
+the buffer pass re-remaps physical slots as if they were title slots, writing
+bogus `remap_table` entries and churning the LRU — corrupting the whole table.
+Keying `buffers` / `changed` / `queue_texture` by title (as their docs already
+say) is the fix; the texture show-after path needs the same split.
+
+Kept draft, off by default, until the ON path renders under the cap and a
+heavy-scene run confirms the surfaces.
