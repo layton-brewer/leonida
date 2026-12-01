@@ -115,8 +115,32 @@ corruption risk — the hard part — is now testable here.
 → `remap_touch(index)`, which treats that physical number as a *title* slot. So
 the buffer pass re-remaps physical slots as if they were title slots, writing
 bogus `remap_table` entries and churning the LRU — corrupting the whole table.
-Keying `buffers` / `changed` / `queue_texture` by title (as their docs already
-say) is the fix; the texture show-after path needs the same split.
+The metadata arrays (`made`, `quick`, `tabled`, `buffers`, `changed`, `spanned`)
+are all sized to `count` = the *fitted* (physical) slot count, so the sets
+rightly hold **physical** slots; the bug is only in the consumers that re-read
+the title heap from a physical slot. `mirror(index)` with a physical `index`
+re-remaps it as a title, so the first idea was: reverse-map physical → title
+(the LRU's `nodes[physical].title` already holds it) and call
+`mirror(title_of(index))` in the buffer pass (`look`).
+
+**That made it worse — a device loss (TDR).** The reason is deeper and is the
+real design constraint: the buffer and texture *maintenance* passes run every
+frame, on several threads, over thousands of slots, and `mirror` **touches the
+remap LRU** (moves the slot to most-recently-used, assigns/evicts). Re-mirroring
+from a maintenance pass churns the LRU and evicts slots that are *live* (being
+drawn) but were not touched by a draw this pass — so a shader reads an evicted
+(null) descriptor of a live resource and the device is lost. Only *draws* may
+touch the LRU (they are what keeps a drawn slot alive); maintenance passes must
+read the slot **without** touching it.
+
+So the host-side layer needs `mirror` split into a touching path (draws) and a
+non-touching read path (the buffer pass, the texture upload pass, the
+show-after path), the latter reading the view the slot already holds
+(`made[physical]` → `view_at`) and reverse-mapping physical → title only to
+re-read the title heap, never calling `remap_touch`. This is the remaining work;
+it was reverted when the one-line reverse-map regressed, and the cap harness
+above now makes each attempt testable (black / device-loss / renders) in the
+opening.
 
 Kept draft, off by default, until the ON path renders under the cap and a
 heavy-scene run confirms the surfaces.
