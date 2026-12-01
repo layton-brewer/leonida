@@ -1938,6 +1938,19 @@ fn raw_twins() -> bool {
     *ON.get_or_init(|| std::env::var_os("LEONIDA_RAW_VIEWS").is_none_or(|v| v != "0"))
 }
 
+/// `LEONIDA_VIEW_HEAP_COMPACT=1` (off by default): on a host that caps its view
+/// heap below the title's (NVIDIA), map the title's sparse slot indices onto a
+/// dense physical range through an LRU ([`super::remap::Remap`]) instead of
+/// clamping indices past the cap to the null slot, so a live descriptor at a
+/// high title index is kept instead of dropped. The shader reads the remap
+/// table (translator), so it is part of the shader-cache key. Off by default:
+/// it reworks every descriptor access and is unvalidated on a heavy scene.
+#[allow(dead_code)]
+fn view_heap_compact() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEONIDA_VIEW_HEAP_COMPACT").is_some_and(|v| v == "1"))
+}
+
 /// Picks, once, the null slot at the end of every host view heap and tells
 /// the translator now (`set_view_heap_limit`) instead of when the title's
 /// heap is made: a shader keeps the limit it was translated with, and the
