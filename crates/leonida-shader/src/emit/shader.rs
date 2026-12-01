@@ -2,7 +2,7 @@
 //! the `dx.op` declarations it calls, its signatures and bound resources,
 //! and the metadata and container that wrap it up (SM 6.6, validator 1.6).
 
-use super::bitcode::{Attr, Md, Module, Ty, V};
+use super::bitcode::{Attr, Bin, Cast, Md, Module, Tag, Ty, V};
 use super::container::{self, Binding, Psv, SigElement};
 
 /// Where the shader reads its user data: `b0` in this space.
@@ -418,6 +418,29 @@ impl Shader {
         self.flags |= flags::RAW_BUFFERS;
         self.root_srvs.push((slot, h));
         h
+    }
+
+    /// Compaction on: the physical slot a view-heap `index` maps to, read from
+    /// the [`SLOT_REMAP`] table (`block` is the current block); `index`
+    /// unchanged off (identity, byte-identical).
+    pub fn remap_index(&mut self, block: usize, index: V) -> V {
+        if !view_heap_compact() {
+            return index;
+        }
+        // Root view: no bounds of its own; keep the read inside the table.
+        let last = self.m.i32(SLOT_STRIDES_COUNT - 1);
+        let i32t = self.t.i32;
+        let clamped = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[index, last]);
+        self.m.tag(clamped, Tag::Clamp);
+        let two = self.m.i32(2);
+        let byte = self.m.bin(block, Bin::Shl, clamped, two);
+        let h = self.root_srv_handle(SLOT_REMAP);
+        let iu = self.m.undef(i32t);
+        let mask = self.m.i8(1);
+        let align = self.m.i32(4);
+        let r = self.op(block, "rawBufferLoad.f32", Attr::ReadOnly, self.t.res_ret, 139, &[h, byte, iu, mask, align]);
+        let f = self.m.extract(block, r, 0);
+        self.m.cast(block, Cast::Bitcast, f, i32t)
     }
 
     /// The handle of the root UAV (a raw buffer) of root parameter `slot`:

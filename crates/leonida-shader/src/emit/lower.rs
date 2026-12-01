@@ -8192,11 +8192,10 @@ impl<'a> Lower<'a> {
         // Raw and constant buffers (DXIL resource kinds 11 and 13).
         const RAW: u32 = 11;
         const CONSTANT: u32 = 13;
-        // Compaction on: read the slot at its physical slot (remap table)
-        // before any heap indexing, so the direct read and the raw twin (at
-        // `raw + physical`, as the mirror writes it) agree. Samplers: separate
-        // heap, not remapped. Off: identity, byte-identical.
-        let index = if sampler { index } else { self.remap_index(index) };
+        // Compaction on: remap to the physical slot before any heap indexing,
+        // so the direct read and the raw twin (at `raw + physical`) agree;
+        // samplers are a separate heap, not remapped. Off: identity.
+        let index = if sampler { index } else { self.s.remap_index(self.cur, index) };
         let first = super::shader::raw_views();
         let picked = |leaf: &&Source| {
             let (Source::Loaded { load, .. } | Source::Fetched { load, .. }) = leaf else {
@@ -8219,29 +8218,6 @@ impl<'a> Lower<'a> {
         let index = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[index, last]);
         self.s.m.tag(index, Tag::Clamp);
         (self.s.m.bin(c, Bin::Or, index, first), true)
-    }
-
-    /// Compaction on: the physical slot a view-heap `index` maps to, read from
-    /// the [`super::shader::SLOT_REMAP`] table; `index` unchanged off.
-    fn remap_index(&mut self, index: V) -> V {
-        if !super::shader::view_heap_compact() {
-            return index;
-        }
-        let c = self.cur;
-        // A root view has no bounds of its own; keep the read in the table.
-        let last = self.s.m.i32(super::shader::SLOT_STRIDES_COUNT - 1);
-        let i32t = self.s.t.i32;
-        let clamped = self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[index, last]);
-        self.s.m.tag(clamped, Tag::Clamp);
-        let two = self.s.m.i32(2);
-        let byte = self.s.m.bin(c, Bin::Shl, clamped, two);
-        let h = self.s.root_srv_handle(super::shader::SLOT_REMAP);
-        let iu = self.s.m.undef(i32t);
-        let mask = self.s.m.i8(1);
-        let align = self.s.m.i32(4);
-        let r = self.s.op(c, "rawBufferLoad.f32", Attr::ReadOnly, self.s.t.res_ret, 139, &[h, byte, iu, mask, align]);
-        let f = self.s.m.extract(c, r, 0);
-        self.as_int(f)
     }
 
     /// The heap index a descriptor phi picks. Each predecessor computes its
@@ -8462,8 +8438,8 @@ impl<'a> Lower<'a> {
         let c = self.cur;
         let slot = self.heap_index(*load, *first, false)?;
         // Compaction on: a ResourceHeap stride is written at the physical slot,
-        // so read it there. Table strides are not view-heap slots. Off: identity.
-        let slot = if srv_slot == super::shader::SLOT_STRIDES { self.remap_index(slot) } else { slot };
+        // so read it there; Table strides are not view-heap slots. Off: identity.
+        let slot = if srv_slot == super::shader::SLOT_STRIDES { self.s.remap_index(self.cur, slot) } else { slot };
         // Inside the table whatever the index (lanes that do not run
         // compute one too): a root view has no bounds of its own.
         let last = self.s.m.i32(super::shader::SLOT_STRIDES_COUNT - 1);
