@@ -1347,6 +1347,70 @@ pub(crate) fn remap_redundancy() -> Option<String> {
     (n[0] > 0).then(|| format!("{}\t{}\t{}\t{}\t{}", n[0], n[1], n[2], n[3], n[4]))
 }
 
+/// P-4 batch-coalescing measurement, counted while the streaming log is on:
+/// `[mapped pages, run-continuation pages]`. The side-by-side batch path
+/// ([`change`], used when [`side_by_side`] > 1, the default) maps a view per
+/// page and bypasses `alias_as`'s run-coalescing (which the title never
+/// triggers anyway, since it issues single-page aliases). A *run-continuation*
+/// page is one the batch maps right after a page it mapped from the previous
+/// page of the same section: a batch mapper could map that page and its
+/// predecessor as one view instead of two. The share
+/// `run-continuation / mapped` is how much per-page view work batch coalescing
+/// could remove on this scene.
+static COALESCE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Of `keyed` (each op's page address, and the section identity and in-section
+/// page index of the page it maps, or `None` for an unmap), in order: how many
+/// map a page and how many of those continue a run — the op maps the address
+/// one page past the previous op's, from the next page of the same section.
+/// A gap in the addresses, a different section, a non-consecutive index or an
+/// unmap between ends a run. Pure, so the counting is unit-tested apart from
+/// the system calls.
+fn run_continuations(keyed: impl Iterator<Item = (usize, Option<(usize, usize)>)>) -> (u64, u64) {
+    let (mut pages, mut cont) = (0u64, 0u64);
+    let mut prev: Option<(usize, usize, usize)> = None;
+    for (at, key) in keyed {
+        match key {
+            Some((section, index)) => {
+                pages += 1;
+                if let Some((pat, psection, pindex)) = prev
+                    && at == pat + PAGE
+                    && section == psection
+                    && pindex + 1 == index
+                {
+                    cont += 1;
+                }
+                prev = Some((at, section, index));
+            }
+            None => prev = None,
+        }
+    }
+    (pages, cont)
+}
+
+/// Counts the batch path's run-continuation share ([`COALESCE`]) for `ops`,
+/// while the streaming log is on. Reads `at` and the slice's section and
+/// index only (unchanged by [`change`]'s later mutation of `had`/`own`).
+fn note_coalesce(ops: &[Op]) {
+    if !super::dstorage::stream_log::on() {
+        return;
+    }
+    let (pages, cont) = run_continuations(ops.iter().map(|op| {
+        (op.at, op.slice.as_ref().map(|s| (Arc::as_ptr(&s.section) as usize, s.index)))
+    }));
+    COALESCE[0].fetch_add(pages, Ordering::Relaxed);
+    COALESCE[1].fetch_add(cont, Ordering::Relaxed);
+}
+
+/// The P-4 batch-coalescing tally ([`COALESCE`]) since the last line, cleared:
+/// mapped pages, and those that continue a consecutive-section run a batch
+/// mapper could fold into the previous page's view. `None` when the batch path
+/// mapped nothing.
+pub(crate) fn coalesce_potential() -> Option<String> {
+    let [pages, cont] = std::array::from_fn(|i| COALESCE[i].swap(0, Ordering::Relaxed));
+    (pages > 0).then(|| format!("{pages}\t{cont}"))
+}
+
 /// The system calls that change a mapping, as [`MAPPING`] counts them.
 #[derive(Clone, Copy)]
 enum Call {
@@ -2065,6 +2129,7 @@ impl Op {
 /// With [`PHYSICAL`] and the change of mapping (`title_memory_remapping`)
 /// held.
 fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
+    note_coalesce(&ops);
     for op in &mut ops {
         let there = physical
             .views
@@ -3239,6 +3304,24 @@ mod tests {
         let p = XMemAlloc(4096, ALLOC_32BIT);
         assert!(!p.is_null() && (p as usize) < 1 << 32);
         XMemFree(p, ALLOC_32BIT);
+    }
+
+    #[test]
+    fn run_continuations_counts_only_consecutive_section_pages() {
+        let (a, b) = (0x1000usize, 0x2000usize); // two sections
+        let p = |n: usize| n * PAGE; // a page address
+        let ops = [
+            (p(0), Some((a, 5))),  // starts a run
+            (p(1), Some((a, 6))),  // continues: +1
+            (p(2), Some((a, 7))),  // continues: +1
+            (p(3), Some((b, 0))),  // next address, other section: no
+            (p(4), Some((a, 40))), // next address, index jumps: no
+            (p(9), Some((a, 41))), // next section index but address gap: no
+            (p(10), None),         // an unmap breaks the run
+            (p(11), Some((a, 50))),// right after an unmap: no
+            (p(12), Some((a, 51))),// continues p(11): +1
+        ];
+        assert_eq!(run_continuations(ops.into_iter()), (8, 3));
     }
 
     #[test]
