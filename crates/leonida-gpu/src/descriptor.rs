@@ -812,7 +812,19 @@ fn changed_slots(
     let from = (range_from - heap_start) as u64;
     let to = (range_end - heap_start) as u64;
     let first = from / step;
-    let last = to.div_ceil(step).min(u64::from(mirrored_count));
+    let raw_last = to.div_ceil(step);
+    #[cfg(feature = "diagnostics")]
+    if raw_last > u64::from(mirrored_count) {
+        static MAX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if raw_last > MAX.fetch_max(raw_last, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(
+                slot = raw_last,
+                cap = mirrored_count,
+                "title wrote a view-heap slot past the host cap (clamped, descriptor dropped)"
+            );
+        }
+    }
+    let last = raw_last.min(u64::from(mirrored_count));
     first.min(last)..last
 }
 
