@@ -133,14 +133,38 @@ drawn) but were not touched by a draw this pass — so a shader reads an evicted
 touch the LRU (they are what keeps a drawn slot alive); maintenance passes must
 read the slot **without** touching it.
 
-So the host-side layer needs `mirror` split into a touching path (draws) and a
-non-touching read path (the buffer pass, the texture upload pass, the
-show-after path), the latter reading the view the slot already holds
-(`made[physical]` → `view_at`) and reverse-mapping physical → title only to
-re-read the title heap, never calling `remap_touch`. This is the remaining work;
-it was reverted when the one-line reverse-map regressed, and the cap harness
-above now makes each attempt testable (black / device-loss / renders) in the
-opening.
+Two things are wrong when a maintenance pass calls `mirror(index)` with a
+physical `index`:
+
+1. `remap_touch(index)` treats the physical *number* as a new *title*, so the
+   LRU fills with ~`fitted` fake titles and evicts the real live ones — the
+   device loss.
+2. Even `mirror(title_of(index))` (the real title) re-runs the whole of
+   `mirror` — descriptor writes, `note_buffer`, stale handling — for thousands
+   of slots a frame on several threads, racing the draws. (This was tried; it
+   also lost the device.)
+
+So the fix is a **non-touching read** for maintenance: read the view the slot
+already holds (`made[physical]` → `view_at`, `HostHeap::view_at_slot`) and do
+not re-mirror or touch the LRU. Only draws touch it (they are what keeps a drawn
+slot alive).
+
+Done on this branch: the buffer pass (`heap_buffer_pass`'s `look`) uses
+`view_at_slot` when `HostHeap::remapping()` (compaction on); off, it re-mirrors
+exactly as before (byte-identical). Measured under the cap: this alone does
+**not** fix the device loss, because the texture upload pass
+(`draw.rs`, the `due`-slots loop) still calls `mirror(index)` / `heap.handle(index)`
+with a physical index — it injects the same fake titles while textures stream.
+Remaining: give that loop (its `held` read, its view fetch, its `heap.handle`
+calls, and the show-after flip) the same non-touching treatment — reads via
+`view_at_slot`, `heap.handle` via the slot's title, and a flip that updates the
+one descriptor without a full re-mirror. The `descriptor.rs` `mirror` calls are
+all title-space (their handle is the title heap base + `index`·step, or from a
+title handle), so they are already correct.
+
+The cap harness makes each attempt testable (black / device-loss / renders) in
+the opening; two device-loss attempts are recorded, so iteration stopped here
+(no tight loop) with the buffer-pass piece landed and the rest mapped.
 
 Kept draft, off by default, until the ON path renders under the cap and a
 heavy-scene run confirms the surfaces.

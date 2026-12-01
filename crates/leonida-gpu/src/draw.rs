@@ -1209,7 +1209,15 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         if host.copied_tabled(index, frame) {
             return None;
         }
-        let view = host.mirror(index, heap.handle(index)?, true)?;
+        // `index` is a physical host slot. With compaction on this is a
+        // maintenance re-visit, which must not touch the remap LRU (that would
+        // evict a live drawn slot and lose the device): read the view the slot
+        // already holds. Off, re-mirror as before.
+        let view = if host.remapping() {
+            host.view_at_slot(index)?
+        } else {
+            host.mirror(index, heap.handle(index)?, true)?
+        };
         // The copy the slot shows (`buffer_copy`), not the one the
         // view's range alone would find.
         let (shadow, address, len) = crate::descriptor::host::buffer_copy(&view)?;

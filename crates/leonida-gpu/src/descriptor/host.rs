@@ -3693,6 +3693,27 @@ impl HostHeap {
         change.physical
     }
 
+    /// Whether this heap remaps title slots to physical slots (view-heap
+    /// compaction on). The maintenance passes read a slot without touching the
+    /// remap LRU when it is ([`HostHeap::view_at_slot`]): only draws may touch
+    /// it, so a maintenance re-visit does not evict a live drawn slot.
+    pub(crate) fn remapping(&self) -> bool {
+        self.remap.is_some()
+    }
+
+    /// The view physical slot `index` holds now, read from its made record
+    /// without touching the remap LRU or re-reading the title heap. For the
+    /// buffer and texture maintenance passes under compaction: the slot's
+    /// change was already handled by the draw/write that mirrored it, so the
+    /// pass only needs the current view to refresh its host copy.
+    pub(crate) fn view_at_slot(&self, index: u32) -> Option<View> {
+        let key = self.made.get(index)?;
+        if key == 0 {
+            return None;
+        }
+        view_at(key as u32, (key >> 32) as u32)
+    }
+
     /// Writes `physical` into the remap table at title slot `title`.
     fn write_remap(&self, remap: &RemapTable, title: u32, physical: u32) {
         if title < remap.title_count {
