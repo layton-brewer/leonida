@@ -1286,6 +1286,29 @@ fn tell_written(at: usize, bytes: usize) {
 /// milliseconds were up to twice what they were.)
 static MAPPING: [std::sync::atomic::AtomicU64; 17] = [const { std::sync::atomic::AtomicU64::new(0) }; 17];
 
+/// P-4 redundant-remap measurement, counted while the streaming log is on:
+/// `[remaps, redundant remaps, remapped pages, redundant pages, live-target
+/// remaps]`. A remap is redundant when `to` already shows exactly the pages at
+/// `from`, so re-aliasing recreates identical views for nothing (`alias_as`,
+/// the page-mapping prep cost); a live-target remap is one whose `to` already
+/// showed some page (the only remaps a redundancy could be found in — the rest
+/// map into an empty slot). Read and cleared each second by
+/// [`remap_redundancy`].
+static REMAP: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// Whether `to` already shows exactly the pages at `from` over `[0, len)`, so
+/// an alias of `from` there would recreate identical views (P-4). Page by
+/// page; the first mismatch, or a page unmapped on either side, says no.
+/// `from` is non-zero (a real alias, not an unmapping).
+fn remap_redundant(physical: &Physical, to: usize, from: usize, len: usize) -> bool {
+    (0..len).step_by(PAGE).all(|k| {
+        match (physical.slice_at(to + k), physical.slice_at(from + k)) {
+            (Some(a), Some(b)) => a.section.handle == b.section.handle && a.index == b.index,
+            _ => false,
+        }
+    })
+}
+
 /// The streaming log's line of mapping costs ([`MAPPING`]), then, with
 /// `LEONIDA_LAZY_VIEWS=1` or `LEONIDA_SOFT_VIEWS`, of the views kept in the
 /// books alone, since the last line: noted, let go untouched, made real;
@@ -1312,6 +1335,16 @@ pub(crate) fn map_costs() -> Option<String> {
             .collect();
         all.join("\t")
     })
+}
+
+/// The P-4 redundant-remap tally ([`REMAP`]) since the last line, cleared:
+/// remaps, redundant ones, remapped pages, redundant pages, live-target
+/// remaps. `None` when no remap happened. The redundant share is the P-4
+/// ceiling for a redundant-remap skip; the live-target share bounds it (a
+/// remap into an empty slot can never be redundant).
+pub(crate) fn remap_redundancy() -> Option<String> {
+    let n: [u64; 5] = std::array::from_fn(|i| REMAP[i].swap(0, Ordering::Relaxed));
+    (n[0] > 0).then(|| format!("{}\t{}\t{}\t{}\t{}", n[0], n[1], n[2], n[3], n[4]))
 }
 
 /// The system calls that change a mapping, as [`MAPPING`] counts them.
@@ -1644,6 +1677,21 @@ fn alias_as(to: u64, from: u64, len: u64, runs_in_one: bool, lazy: bool) -> bool
     // before the views, as there).
     let _changing = leonida_gpu::title_memory_remapping();
     let mut physical = physical();
+    // P-4: count how often the title re-aliases pages `to` already shows, so
+    // the recreated views do nothing. Measured before `unmap` clears `to`,
+    // and only while the streaming log is on (the page-by-page compare costs).
+    if from != 0 && super::dstorage::stream_log::on() {
+        let pages = (len / PAGE).max(1) as u64;
+        REMAP[0].fetch_add(1, Ordering::Relaxed);
+        REMAP[2].fetch_add(pages, Ordering::Relaxed);
+        if physical.slice_at(to).is_some() {
+            REMAP[4].fetch_add(1, Ordering::Relaxed);
+        }
+        if remap_redundant(&physical, to, from, len) {
+            REMAP[1].fetch_add(1, Ordering::Relaxed);
+            REMAP[3].fetch_add(pages, Ordering::Relaxed);
+        }
+    }
     unmap(&mut physical, to, len);
     if from == 0 {
         return true;
