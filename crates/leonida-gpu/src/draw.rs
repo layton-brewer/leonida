@@ -2160,6 +2160,25 @@ impl State {
                         }
                         continue;
                     }
+                    if srv && slot == leonida_shader::emit::SLOT_REMAP {
+                        // Ours (view-heap compaction): the table a shader reads
+                        // to turn a view-heap index into its physical slot. Only
+                        // bound when compaction is on; off, the shader never
+                        // emits this root SRV.
+                        match self.heap_remap(list) {
+                            // SAFETY: an open list; the table lives as long as
+                            // the heap the list holds.
+                            Some(gpu) => unsafe {
+                                if compute {
+                                    l.SetComputeRootShaderResourceView(param, gpu);
+                                } else {
+                                    l.SetGraphicsRootShaderResourceView(param, gpu);
+                                }
+                            },
+                            None => once!("a shader remaps view-heap indices without a remap table set"),
+                        }
+                        continue;
+                    }
                     let tabled = srv && crate::pipeline::host::bounded_root_srvs();
                     let Some(&Root::View(address)) = self.roots_ref(compute).get(usize::from(slot))
                     else {
