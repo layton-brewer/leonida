@@ -72,9 +72,9 @@ that could drop a texture or lose the device goes behind a `LEONIDA_*` switch.
    Trimming the working set of the mapped pipeline-library file is already
    partial (178 MB let go so far); how far it can go without a stutter is a
    measured question.
-3. **The four ~1 GB private blocks (2.8 GB).** Unattributed here; attribute them
-   from the allocation sites, then decide if they are reducible (pool high-water
-   marks, a staging reserve).
+3. **The four ~1 GB private blocks (2.8 GB).** Attributed below to the
+   submission send-up upload buffers (write-combined, mostly non-resident); the
+   power-of-two rounding waste turned out transient, measured no steady win.
 4. **Page windows (3.0 GB in windows over 2.8 GB of title memory).** The extra
    0.2 GB is memory covered by more than one window; P-4's window work and
    window reuse bear on this.
@@ -83,8 +83,57 @@ None of these is shipped here; this note is the measurement that picks the
 target. The first dedicated P-8 PR takes candidate 1 or 3, with a before/after
 on the RTX 5070 and the switch off by default.
 
+## Allocation-site tags: attributing the big blocks
+
+To name the big CPU-visible allocations without guessing, the two creators of
+mapped buffers (`Host::shared_buffer` and `Host::upload_buffer`) are marked
+`#[track_caller]` and, in the diagnostics build, register any allocation of
+64 MiB or more (its mapped base, size, and call site) in a small table. The
+memory map then prints the live big allocations grouped by call site.
+
+Measured on the RTX 5070 (same scene), the biggest CPU-visible allocations by
+site were:
+
+| Site | Blocks | MB |
+|---|---:|---:|
+| `host/send.rs` (submission "send up" upload buffers) | 2 | 2304 |
+| `pool.rs` (texture-staging blocks, 64 MiB each) | 30–33 | 1920–2112 |
+| `shadow.rs` (title-memory copies) | 3 | ~328 |
+
+So the four ~1 GB blocks are **submission send-up upload buffers**, not the
+shadow title-memory copies guessed above: `send.rs` sizes each send buffer to
+the next power of two of up to ~1 GiB, which reserves up to twice what the
+submission sends. Both big owners are `UPLOAD`-heap (write-combined) memory:
+they sit in the write-combined bucket (≈11.6 GB committed) and are mostly **not
+resident** (≈1.5–1.9 GB of it). This matters for the commit limit (the run had
+only ≈2.2–3.5 GB left to commit), less for the resident working set the
+low-memory reap targets.
+
+## What the send-up rounding costs (measured: no steady win)
+
+Tightening the send-up buffer rounding from the next power of two to the next
+32 MiB (an experimental `LEONIDA_SEND_TIGHT`) was measured off vs on, same scene:
+
+| | Private committed | Resident | Write-combined committed | PC free | fps |
+|---|---:|---:|---:|---:|---:|
+| Power of two | 26,549 MB | 19,790 MB | 11,580 MB | 3,529 MB | 21.4 |
+| 32 MiB granule | 26,606 MB | 19,861 MB | 11,717 MB | 3,377 MB | 20.8 |
+
+The send-buffer tag fell (768 → 512 MB of spares), but the whole footprint did
+not move: the power-of-two waste is **transient** (a spike while a large
+submission is in flight), and the spare pool is already bounded to 768 MB, so
+there is no steady footprint to recover. The switch was dropped as an
+ineffective no-op. The real resident lever is elsewhere — the write-back
+"other private" bucket (5.9 GB resident, largely the title-memory copies in
+sub-64 MiB chunks the tag does not yet catch) and the driver file working set —
+and finer attribution (a lower tag threshold and the copy/readback paths) is the
+next step.
+
 ## Validation
 
-Documentation only: no code change. The figures come from the diagnostics
-build's existing memory logging. AI-assisted. No game data: category figures
-only; the run log stays local and outside the repository.
+The figures come from the diagnostics build's memory logging. The new code is
+diagnostics-only: the `#[track_caller]` marks are free in release, and the
+registry is populated only while the memory map is walked, so release behaviour
+is unchanged. `cargo clippy -p leonida-gpu --all-features` is clean. AI-assisted.
+No game data: category figures and our own file paths only; run logs stay local
+and outside the repository.

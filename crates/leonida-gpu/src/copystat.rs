@@ -3,7 +3,7 @@
 //! with the frame-rate line. `LEONIDA_COPY_MODE=plain` copies without the
 //! mapped-page guard, `none` skips the copies (both for timing only).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -548,6 +548,28 @@ fn memory_map() -> bool {
     *ON.get_or_init(|| std::env::var_os("LEONIDA_MEMORY_MAP").is_none_or(|v| v != "0"))
 }
 
+/// Large CPU-visible allocations we made, by mapped base address, for the
+/// memory map to name them by allocation site ([`note_big`], P-8). Keyed by
+/// base, so a reused address overwrites; the big, long-lived ones (the few
+/// that the memory map's "other private" bucket is mostly made of) are what it
+/// is for. Only populated while the map is walked, so release pays nothing.
+static BIG_ALLOCS: Mutex<BTreeMap<usize, (u64, &'static std::panic::Location<'static>)>> =
+    Mutex::new(BTreeMap::new());
+
+/// The least size a CPU-visible allocation is tagged at: the memory map's
+/// "other private" groups that matter here are tens to hundreds of MiB each.
+const BIG_LEAST: u64 = 64 << 20;
+
+/// Records a large CPU-visible allocation at the mapped pointer `base` of
+/// `size` bytes, tagged with the call site, for [`log_memory_map`] to name
+/// (P-8 attribution). Null, small, or (release) un-walked allocations are
+/// ignored.
+pub(crate) fn note_big(base: *const u8, size: u64, site: &'static std::panic::Location<'static>) {
+    if size >= BIG_LEAST && !base.is_null() && memory_map() {
+        BIG_ALLOCS.lock().unwrap_or_else(|e| e.into_inner()).insert(base as usize, (size, site));
+    }
+}
+
 /// Asks which of the pages in `asked` (address, answer) are in physical
 /// memory and adds the bytes each stands for (kind, bytes) to its kind.
 fn in_memory(asked: &mut Vec<[usize; 2]>, stands: &mut Vec<(usize, u64)>, present: &mut [u64; 10]) {
@@ -730,6 +752,29 @@ fn log_memory_map() {
         biggest.len(),
         groups.len(),
         biggest.join("; ")
+    );
+    // P-8: the large CPU-visible allocations we tagged at their call site
+    // ([`note_big`]), grouped by site, biggest first — names the owners of the
+    // "other private" bucket (the 4x1 GB blocks and the like).
+    let big = BIG_ALLOCS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut by_site: HashMap<(&str, u32), (u64, u64)> = HashMap::new();
+    for &(size, site) in big.values() {
+        let e = by_site.entry((site.file(), site.line())).or_default();
+        e.0 += 1;
+        e.1 += size;
+    }
+    let mut sites: Vec<((&str, u32), (u64, u64))> = by_site.into_iter().collect();
+    sites.sort_by_key(|s| std::cmp::Reverse(s.1.1));
+    let tagged: Vec<String> = sites
+        .iter()
+        .take(20)
+        .map(|&((file, line), (n, bytes))| format!("{n} at {file}:{line}: {} MB", bytes >> 20))
+        .collect();
+    tracing::info!(
+        "memory map, big CPU allocations by site ({} tagged, >= {} MiB each): {}",
+        big.len(),
+        BIG_LEAST >> 20,
+        tagged.join("; ")
     );
 }
 
