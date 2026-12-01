@@ -129,6 +129,29 @@ sub-64 MiB chunks the tag does not yet catch) and the driver file working set �
 and finer attribution (a lower tag threshold and the copy/readback paths) is the
 next step.
 
+## The adaptive trimming is already engaged at this level
+
+The pools are not over-retaining. `residency::limited_host_ram()` is true on a
+32 GB PC, and the pressure path (`residency::next_pressure`) turns on at
+`physical <= 3 GiB` free — which the measured runs sit at (≈2.8–3.5 GB free). In
+that state texture prefetch is capped to 64 MiB a frame
+(`residency::prefetch_limit`), the staging block pool keeps only 2 spare 64 MiB
+blocks (`pool.rs` `SPARES`, down from 64), the texture staging idle window
+shortens with free RAM (`host::ram_idle_for`), and the send-up and snapshot
+spare pools are bounded (768 MiB, ~512 MiB). So the ~20 GB resident is measured
+*with the trimming already at its most aggressive* — it is the genuine
+working-set floor of this scene on this card (title heaps ~2.1 GB, page views
+~1.9 GB, live title-memory copies and windows, ~5.7 GB of live textures, ~5.8 GB
+of driver file caches), not recoverable slack.
+
+So there is no large, safe, simple resident reduction to ship here: the easy
+levers are already in place and the obvious committed one (send-up rounding) is
+transient. A further reduction would mean holding less live data (a smaller
+title-memory-copy working set, fewer live textures) — a smoothness/picture
+trade the renderer already balances — or trimming the driver file working set,
+and each needs its own measured PR. This note and the attribution are the
+measurement that establishes that.
+
 ## Validation
 
 The figures come from the diagnostics build's memory logging. The new code is
