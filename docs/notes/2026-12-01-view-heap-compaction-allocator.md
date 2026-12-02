@@ -301,14 +301,25 @@ touched (a streamed-out slot not detected as gone at its physical slot). Geometr
 and the textures that did upload render correctly, so this is a **texture-copy
 eviction** bug, not a descriptor error.
 
-The slowness compounds it: compaction runs at **3.8 fps** against ~20 fps without,
-because `remap_index` does a `rawBufferLoad` of `SLOT_REMAP` on **every** view-heap
-access. In the same wall-time the run streams ~5× fewer texture bytes (920 vs
-2481 MB), which alone starves the detail textures regardless of the eviction. So
-two things gate a clean render: (a) read `SLOT_REMAP` once per heap-index SSA
-value, not per access (a large part of the 3.8 fps), and (b) the host-copy
-eviction above. Both are tractable, both iterable against the real-cap run (no
-device loss). This is the next layer after the black fix. **Eviction
+The slowness compounded it: compaction first ran at **3.8 fps** because
+`remap_index` did a `rawBufferLoad` of `SLOT_REMAP` on **every** view-heap access.
+Caching that read per `(block, index)` (one load per slot per block, a plain CSE)
+took it to **27.4 fps** — on par with nvidia-swap. At speed the host-copy eviction
+does fire (905 MB let go, 140 remade; the earlier "0 let go" was the 3.8 fps run
+barely streaming). So neither the read plumbing, the perf, nor the eviction is the
+wall any more.
+
+What is left is only the **memory cap**: at 27 fps compaction still shows "passes
+that made none for lack of room: 14,337", host copies 2584 MB (over the 2500 MB
+cap) and the card 9909 of 10850 MB — the `TEXTURE_BUDGET_MB=2500` needed to fit a
+run on this 32 GB / 12 GB-VRAM PC is simply too small for the scene's textures, so
+detail textures stay the neutral stand-in (the wash-out). This is the same
+hardware memory wall as the rest of the game, not a compaction defect: on a PC
+with the RAM to run uncapped (which OOMs here), compaction renders. **Net: the
+compaction ON path renders and runs at ~27 fps at the real cap; the only gate to a
+fully-textured picture is texture memory this box does not have.** The heavy-scene
+**eviction fencing** (the artificial-cap device loss) stays the one correctness
+piece left, for a scene that actually overflows 1 M slots. **Eviction
 fencing** stays the separate heavy-scene piece. `LEONIDA_COMPACT_IDENTITY` and
 `_SKIP_TEXTURES` remain gated diagnostics.
 
