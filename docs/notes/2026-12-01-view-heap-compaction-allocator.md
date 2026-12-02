@@ -325,3 +325,35 @@ fencing** stays the separate heavy-scene piece. `LEONIDA_COMPACT_IDENTITY` and
 
 Kept draft, off by default, until the ON path renders under the cap and a
 heavy-scene run confirms the surfaces.
+
+## Eviction fencing (2026-12-02, `LEONIDA_COMPACT_FENCE`, off)
+
+The one correctness piece left is now implemented behind its own switch. Without
+it, a scene whose live working set overflows the physical heap evicts a slot and
+**reuses it the same frame**, overwriting a descriptor a still-in-flight
+submission reads — the artificial-cap device loss (reach the overflow with
+`LEONIDA_VIEW_HEAP_CAP`).
+
+The fence adds an epoch-gated free list to the LRU allocator (`remap.rs`): an
+evicted physical slot goes to a **cooling** queue tagged with the current frame,
+not straight back to free, and is reusable only once the GPU has retired that
+frame. A frame that is itself short of safe slots gives the title the **null
+slot** (a dropped surface) rather than an in-flight one (device loss) — the
+correct degradation. The headroom this costs comes out of the physical heap;
+the working set has to exceed `capacity` minus a few frames' evictions before
+any surface drops.
+
+Why whole-frame retirement is sufficient: the LRU victim is, by definition, a
+slot **nothing touched this frame**, so every in-flight read of its old
+descriptor was recorded in an earlier frame. The driver (`remap_touch`) advances
+the epoch to the frame counter once a frame and retires `frame - 3`; the frame
+counter has swap-chain back-pressure against the card, so it cannot outrun GPU
+completion by more than the pipeline depth, and 3 frames covers it with margin.
+
+Allocator-level correctness is unit-tested (an evicted slot is never handed out
+until its epoch retires, across a 200-frame sliding-window stress; the frame
+short of slots returns null; capacity recovers once frames retire; the unfenced
+default path is byte-unchanged). The off-by-default ON path is unaffected (542
+gpu tests pass). **Not yet validated on a real overflow run** — needs a
+`LEONIDA_VIEW_HEAP_CAP` + `LEONIDA_COMPACT_FENCE` heavy run to confirm the
+artificial-cap device loss is gone; that is the next step.

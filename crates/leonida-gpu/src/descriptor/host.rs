@@ -140,6 +140,10 @@ struct RemapTable {
     null_physical: u32,
     /// The LRU allocator over the physical slots.
     alloc: Mutex<super::remap::Remap>,
+    /// The frame the eviction-fencing driver last advanced the allocator to
+    /// ([`HostHeap::remap_touch`]), so it sets the epoch and retires once a
+    /// frame. `u64::MAX` before the first touch (off when fencing is off).
+    fence_frame: std::sync::atomic::AtomicU64,
 }
 
 pub(crate) struct HostHeap {
@@ -1988,6 +1992,19 @@ fn compact_identity() -> bool {
     *ON.get_or_init(|| std::env::var_os("LEONIDA_COMPACT_IDENTITY").is_some_and(|v| v == "1"))
 }
 
+/// `LEONIDA_COMPACT_FENCE=1` (off): with compaction on, do not reuse a physical
+/// slot evicted this frame until the GPU retires the frame that could still be
+/// reading its descriptor ([`super::remap::Remap`] fencing). Without it, a scene
+/// whose live working set overflows the physical heap (reach it with
+/// `LEONIDA_VIEW_HEAP_CAP`) reuses a slot a submitted frame still reads and loses
+/// the device; with it, a frame short of safe slots drops a surface (null slot)
+/// instead. The epoch the remap fences on is the heap's own write frame
+/// ([`buffer_frame`]); the GPU side retires it as the buffer sweep advances.
+fn compact_fence() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEONIDA_COMPACT_FENCE").is_some_and(|v| v == "1"))
+}
+
 /// `LEONIDA_VIEW_HEAP_CAP=<n>`: a forced view-heap size for testing view-heap
 /// compaction, so the title's high slot indices overflow it in a reachable
 /// scene (the real NVIDIA cap of ~1,000,000 is only reached in heavy scenes).
@@ -2251,7 +2268,12 @@ impl HostHeap {
                     data: data as usize,
                     title_count,
                     null_physical: null,
-                    alloc: Mutex::new(super::remap::Remap::new(count, null)),
+                    alloc: Mutex::new({
+                        let mut r = super::remap::Remap::new(count, null);
+                        r.set_fenced(compact_fence());
+                        r
+                    }),
+                    fence_frame: std::sync::atomic::AtomicU64::new(u64::MAX),
                 })
             })
             .flatten();
@@ -3716,7 +3738,26 @@ impl HostHeap {
             self.write_remap(remap, title, title);
             return title;
         }
-        let change = remap.alloc.lock().unwrap_or_else(|e| e.into_inner()).touch(title);
+        let mut alloc = remap.alloc.lock().unwrap_or_else(|e| e.into_inner());
+        // Eviction fencing (off unless `LEONIDA_COMPACT_FENCE`): once a frame,
+        // advance the allocator's epoch to this frame and retire the frames far
+        // enough back that their submissions have certainly finished, so their
+        // evicted slots may be reused. The frame counter has swap-chain
+        // back-pressure against the GPU, so it cannot outrun the card by more
+        // than the pipeline depth; `FENCE_KEEP` frames covers it with margin.
+        // The LRU victim is, by definition, a slot nothing touched this frame,
+        // so every in-flight read of its old descriptor was submitted in an
+        // earlier frame — retiring whole frames back is sufficient.
+        if alloc.is_fenced() {
+            let frame = crate::frame::current();
+            if remap.fence_frame.swap(frame, std::sync::atomic::Ordering::Relaxed) != frame {
+                const FENCE_KEEP: u64 = 3;
+                alloc.set_epoch(frame);
+                alloc.retire(frame.saturating_sub(FENCE_KEEP));
+            }
+        }
+        let change = alloc.touch(title);
+        drop(alloc);
         let Some(change) = change else {
             return remap.null_physical;
         };
