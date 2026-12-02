@@ -1976,6 +1976,18 @@ fn view_heap_compact() -> bool {
     *ON.get_or_init(|| std::env::var_os("LEONIDA_VIEW_HEAP_COMPACT").is_some_and(|v| v == "1"))
 }
 
+/// Diagnostic (`LEONIDA_COMPACT_IDENTITY=1`, off): with compaction on, map every
+/// title slot to itself (physical = title, `remap[T] = T`) instead of through the
+/// LRU. Compaction becomes a no-op, but every piece of its plumbing stays live —
+/// the `SLOT_REMAP` root SRV is bound, the shader's `remap_index` reads it, and
+/// `mirror_at` writes at the physical slot. If a real-cap run renders with this
+/// on but is black without it, the remapping/assignment is the fault, not the
+/// binding/read/twin plumbing; if it is black with this on too, the plumbing is.
+fn compact_identity() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEONIDA_COMPACT_IDENTITY").is_some_and(|v| v == "1"))
+}
+
 /// `LEONIDA_VIEW_HEAP_CAP=<n>`: a forced view-heap size for testing view-heap
 /// compaction, so the title's high slot indices overflow it in a reachable
 /// scene (the real NVIDIA cap of ~1,000,000 is only reached in heavy scenes).
@@ -2219,7 +2231,17 @@ impl HostHeap {
                 let (buffer, data) = host.upload_buffer(bytes)?;
                 // SAFETY: the buffer's whole mapping; a live buffer.
                 let gpu = unsafe {
-                    std::slice::from_raw_parts_mut(data.cast::<u32>(), slots as usize).fill(null);
+                    // Start every in-heap index mapped to itself, not to the null
+                    // slot: the shader's `remap_index` is applied to every
+                    // view-heap read, including the host's own dynamic (table)
+                    // slots, which are never a title slot the LRU touches — those
+                    // must read their own position. A title slot the LRU touches
+                    // is overwritten with its physical slot; one past the heap
+                    // (`size`) reads the null slot (a dropped surface).
+                    let table = std::slice::from_raw_parts_mut(data.cast::<u32>(), slots as usize);
+                    for (i, e) in table.iter_mut().enumerate() {
+                        *e = if (i as u32) < size { i as u32 } else { null };
+                    }
                     buffer.GetGPUVirtualAddress()
                 };
                 crate::host::name(&buffer, || "view heap slot remap".to_owned());
@@ -3688,6 +3710,12 @@ impl HostHeap {
         let Some(remap) = &self.remap else {
             return title;
         };
+        if compact_identity() {
+            // Diagnostic: physical = title, so the heap is read exactly as off
+            // compaction, but the remap table, binding and shader read stay live.
+            self.write_remap(remap, title, title);
+            return title;
+        }
         let change = remap.alloc.lock().unwrap_or_else(|e| e.into_inner()).touch(title);
         let Some(change) = change else {
             return remap.null_physical;

@@ -256,12 +256,36 @@ title's ~488 K slots fit and nothing is evicted; RTX 5070, nvidia-swap +
    `rawBufferLoad` of `SLOT_REMAP` is very costly; a real design would read it
    once per heap-index SSA value, not per access.
 
-**Eviction fencing** (bug 1) is separate and heavy-scene only. The honest state:
-the index split is correct, buffers and the host copies render, the device loss
-is eviction-only, and the black is an unpinned bug in the remapped read path —
-next is the empirical bisect above (iterable against the real-cap run, black, no
-device loss). `LEONIDA_COMPACT_SKIP_TEXTURES` and the real-cap run are the
-harnesses.
+**Eviction fencing** (bug 1) is separate and heavy-scene only.
+
+## The black is FIXED — it now renders at the real cap
+
+The `LEONIDA_COMPACT_IDENTITY` bisect (compaction a no-op, plumbing live) was
+**black too**, which proved the fault was the remapped read plumbing, not the LRU.
+Two bugs there, both fixed:
+
+1. **`SLOT_REMAP` was mis-built in the root signature.** `pipeline::host`'s "ours"
+   check (root SRVs that stay root descriptors) listed `SLOT_STRIDES`,
+   `SLOT_TABLE_STRIDES`, `SLOT_MEMORY`, `SLOT_FAULTS` but **not `SLOT_REMAP`**, so
+   under `bounded_root_srvs` it became a one-view descriptor table while the shader
+   and the host's `SetGraphicsRootShaderResourceView` used it as a root SRV. Added
+   `SLOT_REMAP` to the check.
+2. **The remap table was null-filled.** `remap_index` is applied to *every*
+   view-heap read, including the host's own **dynamic (table) slots**, which the
+   LRU never touches. With the table null-filled those reads returned the null
+   slot → black. Fill it as **identity** (`remap[i]=i`) for `i < size` (the heap's
+   slots) and null past it: dynamic and not-yet-touched in-heap slots read their
+   own position, a touched title slot is overwritten with its physical slot, and a
+   title slot past the heap reads the null slot (a dropped surface).
+
+With both, compaction ON at the real cap (no eviction) **renders** — lit geometry,
+sky and gradients, no device loss (was fully black before). Remaining: textures
+are **washed-out / low detail** (the lit scene is there but detail textures sample
+white), so texture slots are likely read without being mirrored to their physical
+slot (reading the identity/stale position instead) — the next layer, still
+iterable against the real-cap run (no device loss). **Eviction fencing** stays the
+separate heavy-scene piece. `LEONIDA_COMPACT_IDENTITY` and `_SKIP_TEXTURES` remain
+gated diagnostics.
 
 Kept draft, off by default, until the ON path renders under the cap and a
 heavy-scene run confirms the surfaces.
