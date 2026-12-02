@@ -87,6 +87,15 @@ impl Remap {
         self.of_title.get(&title).copied().unwrap_or(self.null_physical)
     }
 
+    /// The title slot currently held at physical slot `physical`, if any — the
+    /// reverse of [`Remap::physical`], without touching the LRU. For the
+    /// buffer/texture maintenance passes, which receive physical slots and need
+    /// the title slot to read the title heap's descriptor.
+    pub(crate) fn title_at(&self, physical: u32) -> Option<u32> {
+        let title = self.nodes.get(physical as usize)?.title;
+        (title != NONE).then_some(title)
+    }
+
     /// Marks title slot `title` used: gives it a physical slot if it has none
     /// (evicting the least-recently-used title slot when the cache is full) and
     /// moves it to the most-recently-used end. Returns the change to apply to

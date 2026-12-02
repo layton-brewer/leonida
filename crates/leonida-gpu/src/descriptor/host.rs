@@ -3061,10 +3061,16 @@ impl HostHeap {
     /// [`HostHeap::mirror`] of a slot whose table a draw read: a texture made
     /// a moment ago is shown after the draw's list ([`show_after`]; the draw
     /// reads the table's dynamic slots).
-    pub(crate) fn mirror_after(&self, list: &crate::host::HostList, index: u32, handle: u64) {
+    pub(crate) fn mirror_after(&self, list: &crate::host::HostList, title: u32, handle: u64) {
+        // `title` is a title view-heap slot (a draw read it through a table).
+        // Map it to its physical slot for the maintenance arrays and the flip;
+        // a draw may touch the LRU (`remap_draw`). `None`: past the host cap,
+        // nothing to do. Off compaction `index` is the title slot.
+        let Some(index) = self.remap_draw(title) else {
+            return;
+        };
         if show_after()
             && !crate::texture::BAKING.get()
-            && index < self.count
             && !self.texture_slot_made_from(index, handle)
             && let Some(view) = super::view(handle)
             && let Some(View::Shader(resource, _)) = placed_texture(&view).or(Some(view))
@@ -3074,7 +3080,7 @@ impl HostHeap {
         {
             return self.texture_slot_show_after(list, index, handle);
         }
-        self.mirror(index, handle, true);
+        self.mirror_at(index, handle, true);
     }
 
     fn flip(&self, list: &crate::host::HostList, index: u32, handle: u64, late: Option<u64>) {
@@ -3714,6 +3720,25 @@ impl HostHeap {
         view_at(key as u32, (key >> 32) as u32)
     }
 
+    /// The title slot held at physical slot `index` now, without touching the
+    /// remap LRU. For a maintenance pass that walks physical slots and needs the
+    /// title slot to read the title heap's descriptor (`heap.handle`). `None`
+    /// off compaction (the caller uses `index` as the title slot) or for an
+    /// unused physical slot.
+    pub(crate) fn title_at_slot(&self, index: u32) -> Option<u32> {
+        self.remap.as_ref()?.alloc.lock().unwrap_or_else(|e| e.into_inner()).title_at(index)
+    }
+
+    /// The physical slot title slot `title` maps to for a draw-side read that
+    /// *may* touch the remap LRU (a bake draw reads these slots, so touching
+    /// keeps them alive, as a draw does): [`remap_touch`] plus the host-cap
+    /// check. `None` when the title slot is past the host heap. Off compaction
+    /// it is the identity (the title slot itself).
+    pub(crate) fn remap_draw(&self, title: u32) -> Option<u32> {
+        let index = self.remap_touch(title);
+        (index < self.count).then_some(index)
+    }
+
     /// Writes `physical` into the remap table at title slot `title`.
     fn write_remap(&self, remap: &RemapTable, title: u32, physical: u32) {
         if title < remap.title_count {
@@ -4245,6 +4270,7 @@ impl HostHeap {
     pub(crate) fn mirror(&self, title: u32, handle: u64, for_draw: bool) -> Option<View> {
         // With compaction on, the title's slot maps to a physical slot (and the
         // rest of this works on that physical slot); off, it is the identity.
+        // Only a draw or the title's own write reaches the LRU here.
         let index = self.remap_touch(title);
         if index >= self.count {
             // Diagnostic (NVIDIA heap cap): the highest title slot past the
@@ -4260,6 +4286,18 @@ impl HostHeap {
             }
             return None;
         }
+        self.mirror_at(index, handle, for_draw)
+    }
+
+    /// Like [`HostHeap::mirror`] but at a physical slot already in hand, without
+    /// touching the remap LRU — for the buffer/texture maintenance passes under
+    /// compaction, which receive physical slots (the draw or write that handled
+    /// the title slot has already touched the LRU; a maintenance re-visit must
+    /// not, or it would evict a live drawn slot and lose the device). Off
+    /// compaction `index` is the title slot and this is `mirror`'s body. `handle`
+    /// is the title heap's descriptor for the slot (via its title slot under
+    /// compaction).
+    pub(crate) fn mirror_at(&self, index: u32, handle: u64, for_draw: bool) -> Option<View> {
         // SAFETY: the handle is a descriptor slot in title memory.
         let [tag, i, generation] = unsafe { (handle as *const [u32; 3]).read_unaligned() };
         // Generations start at 1, so a made slot's key is never 0.

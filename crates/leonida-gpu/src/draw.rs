@@ -869,6 +869,15 @@ fn reupload_when_full() -> bool {
     *ON.get_or_init(|| std::env::var_os("LEONIDA_REUPLOAD_WHEN_FULL").is_none_or(|v| v != "0"))
 }
 
+/// Diagnostic: under view-heap compaction, skip the texture maintenance pass
+/// entirely (`LEONIDA_COMPACT_SKIP_TEXTURES=1`, off by default). Used with
+/// `LEONIDA_VIEW_HEAP_CAP` to isolate whether the texture pass is the remaining
+/// ON-path fault (see [`Recorder::heap_textures`]).
+fn compact_skip_textures() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEONIDA_COMPACT_SKIP_TEXTURES").is_some_and(|v| v == "1"))
+}
+
 /// Whether textures picked by index are looked at again after their upload
 /// (`LEONIDA_HEAP_RECHECK=0`: no).
 fn heap_recheck() -> bool {
@@ -2676,7 +2685,10 @@ impl State {
                 if let Some(sync) = sync.as_deref_mut() {
                     sync.publish.push((index, handle, key));
                 } else {
-                    let _ = host.mirror(index, handle, true);
+                    // The pending flip's `index` is physical (both `show_after`
+                    // callers map to it under compaction): write at it without
+                    // touching the LRU.
+                    let _ = host.mirror_at(index, handle, true);
                 }
                 promoted += 1;
             }
@@ -2833,8 +2845,14 @@ impl State {
         }
         let mut n = [0u64; BAKE_SOURCE_COUNTS];
         n[0] = 1;
-        for index in self.bake_sources(p, heap) {
-            let Some(handle) = heap.handle(index) else { continue };
+        for title in self.bake_sources(p, heap) {
+            // `bake_sources` names title view-heap slots. Read the title heap's
+            // descriptor at the title slot, and map it to the physical slot the
+            // rest of the loop (and the publish) uses — a bake draw reads these
+            // slots, so it may touch the LRU (`remap_draw`). Off compaction both
+            // are the title slot.
+            let Some(handle) = heap.handle(title) else { continue };
+            let Some(index) = host.remap_draw(title) else { continue };
             let Some((view, key)) = host.prepare_bake_slot(index, handle) else { continue };
             n[1] += 1;
             let placed = crate::descriptor::host::placed_texture(&view);
@@ -3172,6 +3190,16 @@ impl State {
         if !*ON.get_or_init(|| std::env::var_os("LEONIDA_HEAP_TEXTURES").is_none_or(|v| v != "0")) {
             return true;
         }
+        // Diagnostic (`LEONIDA_COMPACT_SKIP_TEXTURES=1`, off): under view-heap
+        // compaction this pass walks physical slots (from `texture_slots_due`)
+        // but reads the title heap at them (`heap.handle(index)`) and mirrors
+        // them as title slots — the remaining ON-path fault. Skipping it isolates
+        // that fault under `LEONIDA_VIEW_HEAP_CAP`: if the picture then renders
+        // (draws still mirror what they read), the texture pass is what to fix
+        // with the non-touching treatment the buffer pass already got.
+        if host.remapping() && compact_skip_textures() {
+            return true;
+        }
         /// Marks this thread as the pass's while it runs
         /// (`crate::descriptor::IN_TEXTURE_PASS`).
         struct InPass(bool);
@@ -3366,6 +3394,22 @@ impl State {
         let mut served = true;
         let mut tells = Tells { host, told: Vec::with_capacity(Tells::BATCH) };
         use crate::descriptor::host::Told;
+        // The due slots are physical under compaction. Read the title heap's
+        // descriptor through the slot's title (`heap.handle` below goes through
+        // this), and mirror at the known physical slot (`mirror_at`) so the
+        // maintenance pass never touches the remap LRU. Off compaction it is the
+        // title heap and the identity.
+        struct BySlot<'a>(&'a crate::descriptor::Heap, &'a crate::descriptor::host::HostHeap);
+        impl BySlot<'_> {
+            fn handle(&self, index: u32) -> Option<u64> {
+                if self.1.remapping() {
+                    self.0.handle(self.1.title_at_slot(index)?)
+                } else {
+                    self.0.handle(index)
+                }
+            }
+        }
+        let heap = BySlot(heap, host);
         for ((index, write), knew) in due.into_iter().zip(known) {
             let at_time = began.elapsed() > span;
             if at_time || SPENT.load(Ordering::Relaxed) >= bytes_at_most {
@@ -3561,7 +3605,7 @@ impl State {
                     // again, the views' table was asked twice a slot).
                     (held.clone(), None)
                 } else {
-                    (heap.handle(index).and_then(|handle| host.mirror(index, handle, true)), None)
+                    (heap.handle(index).and_then(|handle| host.mirror_at(index, handle, true)), None)
                 }
             });
             // (`nothing`: the slot has nothing to bring up to date.)
@@ -3569,7 +3613,7 @@ impl State {
                 if (late || bake_key.is_some()) && let Some(handle) = heap.handle(index) {
                     HEAP_TEXTURE_NOTHING[3].fetch_add(u64::from(nothing), Ordering::Relaxed);
                     shown(0, || {
-                        let _ = host.mirror(index, handle, true);
+                        let _ = host.mirror_at(index, handle, true);
                     });
                 }
             };
@@ -3623,7 +3667,7 @@ impl State {
                 } else {
                     if shows_other && let Some(handle) = heap.handle(index) {
                         shown(2, || {
-                            let _ = host.mirror(index, handle, true);
+                            let _ = host.mirror_at(index, handle, true);
                         });
                     }
                     // Its bytes are in, or on the way there in a list before.
@@ -4667,10 +4711,16 @@ impl State {
         let Some(heap) = self.heap_of(handle) else {
             return;
         };
-        let (Some(host), Some(index)) = (heap.host(), heap.index(handle)) else {
+        let (Some(host), Some(title)) = (heap.host(), heap.index(handle)) else {
             return;
         };
-        if let Some(view) = host.mirror(index, handle, true) {
+        // A draw reads this table slot: map its title slot to the physical slot
+        // for the `tabled` tracks (it may touch the LRU), and mirror there. Off
+        // compaction `index` is the title slot. `None`: past the host cap.
+        let Some(index) = host.remap_draw(title) else {
+            return;
+        };
+        if let Some(view) = host.mirror_at(index, handle, true) {
             readable(list, u.kind, &view);
             // Up to date by this draw: not the texture pass's to make.
             if crate::descriptor::host::is_texture_view(&view) {

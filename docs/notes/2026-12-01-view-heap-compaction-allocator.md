@@ -166,5 +166,47 @@ The cap harness makes each attempt testable (black / device-loss / renders) in
 the opening; two device-loss attempts are recorded, so iteration stopped here
 (no tight loop) with the buffer-pass piece landed and the rest mapped.
 
+## The texture-pass and draw-path index split landed (this commit)
+
+The maintenance passes and the draw-side entries that cross the title/physical
+index boundary are now split, all behind `remapping()` (off compaction they are
+the identity and byte-identical; `cargo test -p leonida-gpu` 538 pass,
+clippy clean):
+
+- `HostHeap::mirror_at(index, handle, for_draw)` — `mirror`'s body at a physical
+  slot already in hand, **without** `remap_touch` (no LRU churn). `mirror` is now
+  `remap_touch` + the cap check + `mirror_at`.
+- `Remap::title_at` / `HostHeap::title_at_slot(physical)` — the reverse map, for a
+  maintenance pass that holds a physical slot and needs the title to read the
+  title heap's descriptor.
+- `HostHeap::remap_draw(title)` — `remap_touch` + the cap check, for a draw-side
+  read that may touch the LRU (returns the physical slot, or `None` past the cap).
+- `heap_textures` due loop: a `BySlot` wrapper maps `heap.handle` through the
+  slot's title under compaction, and the three `mirror` calls became `mirror_at`.
+- Draw side: `mirror_after` and `table_entry` map their title slot through
+  `remap_draw` and use `mirror_at` + the physical slot for `tabled`; the
+  pending-list flip (`flush_for_bake`) and the bake sources (`bring_bake_sources`)
+  were given the same split. `publish_uploaded_slot` and `texture_slots_flip`
+  already index by the physical slot, so they stay.
+
+## But the ON-path device loss is earlier, not the texture pass
+
+Measured under the cap (RTX 5070, nvidia-swap + `TEXTURE_BUDGET_MB=2500` to fit
+32 GB): with the full split above the ON path **still loses the device before the
+world** (`relay: fence did not reach 7; device removed`, world never reached).
+Decisive: an earlier run that **skipped `heap_textures` entirely** under
+`remapping()` (`LEONIDA_COMPACT_SKIP_TEXTURES=1`) lost the device with the **same**
+pre-world fence error. So the first device loss is **not** in the texture pass (it
+fires with the pass skipped); it is earlier — the read-path binding (the
+`SLOT_REMAP` root SRV / the shader's `remap_index` read) or the write-redirect
+that runs from frame 1 under the cap. The texture-pass split is correct and
+necessary but cannot be validated until that earlier loss is fixed.
+
+Next (a dedicated session, no tight loop — two losses recorded): bisect the
+pre-world loss with the cap by toggling the read-path (does a run with the remap
+table bound but the shader `remap_index` forced to the identity still lose the
+device?), and check the remap-table root-SRV binding and `write_remap` bounds
+under a small cap. `LEONIDA_COMPACT_SKIP_TEXTURES` stays as a gated diagnostic.
+
 Kept draft, off by default, until the ON path renders under the cap and a
 heavy-scene run confirms the surfaces.
