@@ -2,7 +2,7 @@
 //! the `dx.op` declarations it calls, its signatures and bound resources,
 //! and the metadata and container that wrap it up (SM 6.6, validator 1.6).
 
-use super::bitcode::{Attr, Md, Module, Ty, V};
+use super::bitcode::{Attr, Bin, Cast, Md, Module, Tag, Ty, V};
 use super::container::{self, Binding, Psv, SigElement};
 
 /// Where the shader reads its user data: `b0` in this space.
@@ -61,6 +61,10 @@ pub const SLOT_STRIDES_COUNT: u32 = 1 << 21;
 pub const SLOT_MEMORY: u8 = 254;
 /// See [`SLOT_MEMORY`].
 pub const SLOT_FAULTS: u8 = 253;
+/// The root SRV holding the view-heap compaction remap table (dword `i` the
+/// physical slot title slot `i` maps to), read when [`view_heap_compact`] is
+/// on. The same size as [`SLOT_STRIDES`]. See `descriptor::remap`.
+pub const SLOT_REMAP: u8 = 251;
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
 pub const MEMORY_PAGES: u32 = 1 << 21;
 /// In a directory entry's first dword: shaders do not store there by address
@@ -165,6 +169,22 @@ pub fn view_heap_limit() -> u32 {
     VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether shaders translated now turn a view-heap index into its physical slot
+/// through the [`SLOT_REMAP`] table (view-heap compaction), instead of clamping
+/// a too-large index to the null slot. Part of the shader-cache key.
+static VIEW_COMPACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// See [`VIEW_COMPACT`]: tells the translator whether the host remaps view-heap
+/// indices (compaction on).
+pub fn set_view_heap_compact(on: bool) {
+    VIEW_COMPACT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// See [`VIEW_COMPACT`].
+pub fn view_heap_compact() -> bool {
+    VIEW_COMPACT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Where the host's raw twins of its buffer views start in its view heaps (0: there are none).
 ///
 /// A buffer a shader picks from the heap by an index it computes is read as raw bytes whatever
@@ -224,6 +244,11 @@ pub(crate) struct Shader {
     pub root_srvs: Vec<(u8, V)>,
     /// Root UAVs (raw buffers) read or written, likewise.
     pub root_uavs: Vec<(u8, V)>,
+    /// View-heap compaction: the physical slot computed for a title-slot index
+    /// in a block ([`remap_index`]), so a block that reads the same index more
+    /// than once loads `SLOT_REMAP` for it once. Keyed by `(block, index)` so a
+    /// cached value is only reused where it dominates.
+    remap_cache: std::collections::HashMap<(usize, V), V>,
     pub flags: u64,
     /// Heap handles made with a non-uniform index.
     pub nonuniform_handles: u32,
@@ -283,6 +308,7 @@ impl Shader {
             root_cbvs: Vec::new(),
             root_srvs: Vec::new(),
             root_uavs: Vec::new(),
+            remap_cache: std::collections::HashMap::new(),
             flags: 0,
             nonuniform_handles: 0,
             threads: None,
@@ -398,6 +424,36 @@ impl Shader {
         self.flags |= flags::RAW_BUFFERS;
         self.root_srvs.push((slot, h));
         h
+    }
+
+    /// Compaction on: the physical slot a view-heap `index` maps to, read from
+    /// the [`SLOT_REMAP`] table (`block` is the current block); `index`
+    /// unchanged off (identity, byte-identical).
+    pub fn remap_index(&mut self, block: usize, index: V) -> V {
+        if !view_heap_compact() {
+            return index;
+        }
+        // Read the table once per index in a block (pixel programs sample the
+        // same slot many times): the cached op is in this block, so it dominates.
+        if let Some(&cached) = self.remap_cache.get(&(block, index)) {
+            return cached;
+        }
+        // Root view: no bounds of its own; keep the read inside the table.
+        let last = self.m.i32(SLOT_STRIDES_COUNT - 1);
+        let i32t = self.t.i32;
+        let clamped = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[index, last]);
+        self.m.tag(clamped, Tag::Clamp);
+        let two = self.m.i32(2);
+        let byte = self.m.bin(block, Bin::Shl, clamped, two);
+        let h = self.root_srv_handle(SLOT_REMAP);
+        let iu = self.m.undef(i32t);
+        let mask = self.m.i8(1);
+        let align = self.m.i32(4);
+        let r = self.op(block, "rawBufferLoad.f32", Attr::ReadOnly, self.t.res_ret, 139, &[h, byte, iu, mask, align]);
+        let f = self.m.extract(block, r, 0);
+        let physical = self.m.cast(block, Cast::Bitcast, f, i32t);
+        self.remap_cache.insert((block, index), physical);
+        physical
     }
 
     /// The handle of the root UAV (a raw buffer) of root parameter `slot`:

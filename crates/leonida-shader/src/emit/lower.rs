@@ -1473,13 +1473,14 @@ pub(super) fn with_local_waves<R>(f: impl FnOnce() -> R) -> R {
 /// What the translator was told of the host, for a cache's key: the widest
 /// wave, the view heap's limit, where the raw twins of its views start, what
 /// it writes for the console's own hardware, and the widest pixel wave.
-pub fn host_settings() -> [u32; 5] {
+pub fn host_settings() -> [u32; 6] {
     [
         host_max_wave(),
         super::shader::view_heap_limit(),
         super::shader::raw_views(),
         host_rdna(),
         halves::host_pixel_wave(),
+        u32::from(super::shader::view_heap_compact()),
     ]
 }
 
@@ -8163,6 +8164,10 @@ impl<'a> Lower<'a> {
         // Raw and constant buffers (DXIL resource kinds 11 and 13).
         const RAW: u32 = 11;
         const CONSTANT: u32 = 13;
+        // Compaction on: remap to the physical slot before any heap indexing,
+        // so the direct read and the raw twin (at `raw + physical`) agree;
+        // samplers are a separate heap, not remapped. Off: identity.
+        let index = if sampler { index } else { self.s.remap_index(self.cur, index) };
         let first = super::shader::raw_views();
         let picked = |leaf: &&Source| {
             let (Source::Loaded { load, .. } | Source::Fetched { load, .. }) = leaf else {
@@ -8404,6 +8409,9 @@ impl<'a> Lower<'a> {
         }
         let c = self.cur;
         let slot = self.heap_index(*load, *first, false)?;
+        // Compaction on: a ResourceHeap stride is written at the physical slot,
+        // so read it there; Table strides are not view-heap slots. Off: identity.
+        let slot = if srv_slot == super::shader::SLOT_STRIDES { self.s.remap_index(self.cur, slot) } else { slot };
         // Inside the table whatever the index (lanes that do not run
         // compute one too): a root view has no bounds of its own.
         let last = self.s.m.i32(super::shader::SLOT_STRIDES_COUNT - 1);

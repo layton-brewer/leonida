@@ -531,6 +531,13 @@ impl HostPipeline {
                         slot == leonida_shader::emit::SLOT_STRIDES
                             || slot == leonida_shader::emit::SLOT_TABLE_STRIDES
                             || slot == leonida_shader::emit::SLOT_MEMORY
+                            // The view-heap remap table (compaction) is a root SRV
+                            // the host binds with SetGraphicsRootShaderResourceView;
+                            // it must stay a root descriptor, not become a one-view
+                            // table under bounded_root_srvs, or the shader reads it
+                            // as null and every remapped index collapses to slot 0
+                            // (a black picture).
+                            || slot == leonida_shader::emit::SLOT_REMAP
                     };
                     if (uav || kind == D3D12_ROOT_PARAMETER_TYPE_SRV) && !ours && bounded_root_srvs() {
                         // A one-view table: the view's size bounds the

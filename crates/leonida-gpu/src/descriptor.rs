@@ -13,6 +13,10 @@ use crate::resource::{Memory, PAGEABLE_IIDS};
 #[cfg(windows)]
 pub(crate) mod host;
 
+/// LRU remap of title view-heap slots onto a dense physical range (opt-in
+/// view-heap compaction, `LEONIDA_VIEW_HEAP_COMPACT`).
+pub(crate) mod remap;
+
 thread_local! {
     /// Set while this thread runs the pass over textures picked by index
     /// (`crate::draw::State::heap_textures`): its waits for the locks below
