@@ -230,28 +230,44 @@ title's ~488 K slots fit and nothing is evicted; RTX 5070, nvidia-swap +
    until the submissions that could read it have retired (a per-slot or
    cooling-queue fence), or key eviction off the frame fence.
 
-2. **Black = tables read un-remapped title handles.** Real-cap ON renders
-   **black** even with no eviction, while **buffers render** (the buffer pass uses
-   `view_at_slot`) — so the direct/bindless read path (remapped in `raw_twin`)
-   works, but the **table** path does not. Cause: under compaction host heap slot
-   `P` holds the descriptor of whatever title slot maps to it (`remap[T]=P`), but
-   `tables()` sources a table's descriptors by the **raw title-slot handle**
-   (`table + k*32`, i.e. host heap base + title slot), which now points at a
-   *different* title's descriptor (or an empty slot). The table is built from the
-   wrong slots, so every texture sampled through a table is black, and the title
-   samples almost everything through tables. **Fix:** under compaction, source each
-   table slot from its physical slot (`remap[title+k]`) — a per-slot remapped copy
-   into the dynamic slots, since a title slot range maps to scattered physical
-   slots and cannot be copied as one contiguous range. The in-place fast path
-   (`made.push((slot, first*32))` at the title offset) cannot be used under
-   compaction at all; the table must go to dynamic slots, remapped.
+2. **Black = a descriptor collision in the shared heap (mechanism not yet
+   pinned, candidates below).** Real-cap ON renders **black** with no eviction,
+   while **buffers render** (the buffer pass reads `view_at_slot` off the `made`
+   record, not the heap). So the host copies (`made`) are right, but what the
+   shaders read from the heap is not. The likely root is that the **one** host
+   descriptor heap is used for both the title's own direct descriptor writes
+   (host heap slot `T` = title slot `T`, for `T < count`, which holds at the real
+   cap since the title's top slot was 487,731 < 1 M) **and** the compacted copies
+   `mirror` writes at physical slots `P`. Those overlap: writing title `T`'s
+   descriptor at `P` overwrites host heap slot `P`, which is title slot `P`'s own
+   descriptor. So a read of a title slot whose physical copy landed on it (a
+   table reads `table + k*32` = host heap base + title slot directly; a bindless
+   read goes through `remap[T]`) can get the wrong title's descriptor, or a
+   clobbered one — black.
 
-So the index split in this branch is correct and necessary, the read/bindless and
-buffer paths work, and the remaining ON-path work is exactly these two:
-remapped table sourcing (black) and eviction fencing (device loss). Both are hot
-descriptor-path changes for a dedicated session; `LEONIDA_COMPACT_SKIP_TEXTURES`
-and the real-cap run (black, stable) are the harnesses to iterate against (black
-is iterable without a device loss, so not bound by the no-tight-loop rule).
+   **Confirmed** by the allocator: `Remap::new` fills its free list so `touch`
+   hands out physical slots **0, 1, 2 … (low first)**, and the title writes its
+   own descriptors into those same low slots of the one shared heap (its top slot
+   at the real cap was 487,731). So the physical (compacted) region and the
+   title's own slot region are the **same low-index range in one heap**, and a
+   compacted copy written at physical `P` overwrites the title's own descriptor at
+   slot `P`. The read paths then disagree: a table reads the title slot directly
+   (now clobbered), a bindless read goes through `remap`. Black follows.
+
+   The fix is architectural, not a one-liner: the physical (compacted) region
+   must be **disjoint** from the slots the title and its tables address — in
+   practice a **separate** compact descriptor heap that the shaders read through
+   `remap` *exclusively* (bindless and tables both), while the title keeps writing
+   its own heap. Allocating physical slots from a range above the title's top
+   does not generalise (the title may use its whole range). **Eviction fencing**
+   (bug 1) is separate and heavy-scene only.
+
+So the index split in this branch is correct and necessary (the `made` host
+copies and the buffer path are right), and the remaining ON-path work is: pin
+and fix the heap-sharing/black (iterable against the real-cap run — black, no
+device loss, so not bound by the no-tight-loop rule), then eviction fencing for
+the heavy scene. `LEONIDA_COMPACT_SKIP_TEXTURES` and the real-cap run are the
+harnesses.
 
 Kept draft, off by default, until the ON path renders under the cap and a
 heavy-scene run confirms the surfaces.
