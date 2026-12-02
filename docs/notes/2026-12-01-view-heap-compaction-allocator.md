@@ -354,6 +354,39 @@ Allocator-level correctness is unit-tested (an evicted slot is never handed out
 until its epoch retires, across a 200-frame sliding-window stress; the frame
 short of slots returns null; capacity recovers once frames retire; the unfenced
 default path is byte-unchanged). The off-by-default ON path is unaffected (542
-gpu tests pass). **Not yet validated on a real overflow run** — needs a
-`LEONIDA_VIEW_HEAP_CAP` + `LEONIDA_COMPACT_FENCE` heavy run to confirm the
-artificial-cap device loss is gone; that is the next step.
+gpu tests pass).
+
+### Overflow run (2026-12-02, RTX 5070, driver as installed, series-x, 2560×1440)
+
+Forced a 158× overflow with `LEONIDA_VIEW_HEAP_CAP=270000` (the heap fits
+**7,855** title slots after the 262,144 dynamic slots; the title asked for
+**1,245,184**), compaction on, `TEXTURE_BUDGET_MB=2500`, `-SkipScenes`, same
+world scene, steady window 150–240 s:
+
+| run | fence | fps | ms/frame | gpu ms | prep ms | device loss |
+|-----|-------|-----|----------|--------|---------|-------------|
+| fence OFF | — | **3.7** | 269.9 | — | — | none |
+| fence ON | `COMPACT_FENCE=1` | **25.1** | 39.9 | 1.5 | 20.6 | none |
+
+The fenced null-drop path is confirmed firing: with the fence on the log shows
+`title slot past the host heap index=269999 count=7855` (a title handed the null
+slot because no physical slot was safe to reuse); with the fence off that line
+never appears — it services every slot by evicting and reusing one at once.
+
+So under a pathological overflow the fence **bounds the work**: fence off thrashes
+1.24 M title slots through 7,855 physical slots and crawls at 3.7 fps; fence on
+drops the overflow surfaces to null and runs smooth at 25.1 fps. The pictures
+(kept local) show the trade: fence off is dark (more surfaces present but
+underlit), fence on is washed out (more surfaces dropped). At 158× overflow
+neither is a good picture — there are not enough physical slots for the surfaces
+to exist, whatever the policy. At the real cap (no overflow) the fence is a
+no-op: the free list never fully drains, so nothing cools and nothing drops.
+
+What this run does **not** show: the heavy-scene device loss the fence is meant to
+prevent. Even at 158× overflow neither run lost the device on this box — the
+collision needs a scene that both overflows **and** keeps the evicted slot live in
+a submitted frame, which the reachable world scene here does not hit. The
+device-loss prevention stays argued from the allocator invariant (an evicted slot
+is never reused until its frame retires), not triggered empirically. Kept off by
+default on that basis; the safe non-regression (renders, no device loss, no change
+at the real cap) is what the run confirms.
