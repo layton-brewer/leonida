@@ -213,12 +213,45 @@ unfixed (the skip run) and this build with them fixed lose the device
 it is the write-redirect or the relay/submission interaction under cap +
 compaction.
 
-Next (a dedicated session, no tight loop — two losses recorded): bisect with a
-switch that forces the shader `remap_index` to the identity while the host
-write-redirect and remap table stay on — if the loss persists, it is the
-write/submission side (the per-handle `mirror` writes, the `relay` async-submit
-fence); if it clears, the shader read. `LEONIDA_COMPACT_SKIP_TEXTURES` stays as a
-gated diagnostic.
+## Breakthrough: the ON path has two separate bugs, now both scoped
+
+Running compaction ON at the **real** ~1M cap (no `LEONIDA_VIEW_HEAP_CAP`, so the
+title's ~488 K slots fit and nothing is evicted; RTX 5070, nvidia-swap +
+`TEXTURE_BUDGET_MB=2500`) separated the two:
+
+1. **Device loss = eviction.** Real-cap ON is **stable** (world at 65 s, no device
+   loss, no crash, no "past the host heap", raw-view clamp 0, 0 buffer views
+   refused). The pre-world device loss only happens under the **artificial cap**,
+   which forces overflow and **eviction**. Evicting a title slot reuses its
+   physical descriptor-heap slot; a D3D12 descriptor heap is read by the GPU
+   during execution, so overwriting a slot an in-flight draw still reads is
+   undefined — the "invalid command" device loss. The LRU never fences a physical
+   slot before reuse. **Fix (heavy-scene):** don't reuse an evicted physical slot
+   until the submissions that could read it have retired (a per-slot or
+   cooling-queue fence), or key eviction off the frame fence.
+
+2. **Black = tables read un-remapped title handles.** Real-cap ON renders
+   **black** even with no eviction, while **buffers render** (the buffer pass uses
+   `view_at_slot`) — so the direct/bindless read path (remapped in `raw_twin`)
+   works, but the **table** path does not. Cause: under compaction host heap slot
+   `P` holds the descriptor of whatever title slot maps to it (`remap[T]=P`), but
+   `tables()` sources a table's descriptors by the **raw title-slot handle**
+   (`table + k*32`, i.e. host heap base + title slot), which now points at a
+   *different* title's descriptor (or an empty slot). The table is built from the
+   wrong slots, so every texture sampled through a table is black, and the title
+   samples almost everything through tables. **Fix:** under compaction, source each
+   table slot from its physical slot (`remap[title+k]`) — a per-slot remapped copy
+   into the dynamic slots, since a title slot range maps to scattered physical
+   slots and cannot be copied as one contiguous range. The in-place fast path
+   (`made.push((slot, first*32))` at the title offset) cannot be used under
+   compaction at all; the table must go to dynamic slots, remapped.
+
+So the index split in this branch is correct and necessary, the read/bindless and
+buffer paths work, and the remaining ON-path work is exactly these two:
+remapped table sourcing (black) and eviction fencing (device loss). Both are hot
+descriptor-path changes for a dedicated session; `LEONIDA_COMPACT_SKIP_TEXTURES`
+and the real-cap run (black, stable) are the harnesses to iterate against (black
+is iterable without a device loss, so not bound by the no-tight-loop rule).
 
 Kept draft, off by default, until the ON path renders under the cap and a
 heavy-scene run confirms the surfaces.
