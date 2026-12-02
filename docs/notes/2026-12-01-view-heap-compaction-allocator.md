@@ -299,7 +299,16 @@ the host-copy release path (`texture_slot_gone` / stream-out detection) fire und
 compaction; it is likely gated by the physical/title slot handling the index split
 touched (a streamed-out slot not detected as gone at its physical slot). Geometry
 and the textures that did upload render correctly, so this is a **texture-copy
-eviction** bug, not a descriptor error. **Eviction
+eviction** bug, not a descriptor error.
+
+The slowness compounds it: compaction runs at **3.8 fps** against ~20 fps without,
+because `remap_index` does a `rawBufferLoad` of `SLOT_REMAP` on **every** view-heap
+access. In the same wall-time the run streams ~5× fewer texture bytes (920 vs
+2481 MB), which alone starves the detail textures regardless of the eviction. So
+two things gate a clean render: (a) read `SLOT_REMAP` once per heap-index SSA
+value, not per access (a large part of the 3.8 fps), and (b) the host-copy
+eviction above. Both are tractable, both iterable against the real-cap run (no
+device loss). This is the next layer after the black fix. **Eviction
 fencing** stays the separate heavy-scene piece. `LEONIDA_COMPACT_IDENTITY` and
 `_SKIP_TEXTURES` remain gated diagnostics.
 
