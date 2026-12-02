@@ -162,6 +162,16 @@
       }
     },
     {
+      "name": "low-memory",
+      "opt_in": true,
+      "match": {},
+      "measured": "RTX 5070 12 GB, Ryzen 7 7800X3D, 32 GB RAM, driver 621.40, Windows 11, Series X, unattended measure-run.ps1 with base,nvidia-swap, first world minute, 2026-12-01. On this PC the title's working set (about 23.5 GB of title textures, reported in the diag memory line) plus the session reaps or runs the process out of memory on 32 GB: an uncapped run was killed by the host low-memory reaper, and LEONIDA_TEXTURE_BUDGET_MB=4000 ran the process out of memory (a failed allocation aborted it) at about 77 s in the world. With this profile (cap 2500 MB) the run completed: world at 75 s, 18 to 30 fps, no crash report, no device loss. The cap bounds the host texture copies so the process fits, at the cost of re-streaming textures (the card runs warmer, over its 12 GB budget and into shared memory). Opt-in for PCs where runs reap or run out of memory; raise the number on PCs with more RAM, lower it if 2500 still reaps. Pair with nvidia-swap (-Profile nvidia-swap,low-memory). Only this card and PC were measured. See docs/notes/2026-12-01-low-memory-profile.md.",
+      "env": {
+        "LEONIDA_TEXTURE_BUDGET_MB": "2500",
+        "LEONIDA_ALLOCATOR_TRIM": "1"
+      }
+    },
+    {
       "name": "proton-ambient-auto",
       "presets": ["proton"],
       "opt_in": true,
