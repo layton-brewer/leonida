@@ -279,13 +279,25 @@ Two bugs there, both fixed:
    title slot past the heap reads the null slot (a dropped surface).
 
 With both, compaction ON at the real cap (no eviction) **renders** — lit geometry,
-sky and gradients, no device loss (was fully black before). Remaining: textures
-are **washed-out / low detail** (the lit scene is there but detail textures sample
-white), so texture slots are likely read without being mirrored to their physical
-slot (reading the identity/stale position instead) — the next layer, still
-iterable against the real-cap run (no device loss). **Eviction fencing** stays the
-separate heavy-scene piece. `LEONIDA_COMPACT_IDENTITY` and `_SKIP_TEXTURES` remain
-gated diagnostics.
+sky and gradients, no device loss (was fully black before).
+
+### The remaining wash-out is a memory/room interaction, not a descriptor bug
+
+The lit scene renders but detail textures are **washed out**. The diag texture
+line says why, and it is not a wrong descriptor: compaction uploaded only
+**920 MB** of textures with **143,249** slots "held back for room", while the
+same scene and the same `TEXTURE_BUDGET_MB=2500` cap **without** compaction
+uploaded **2,481 MB** (the budget full) and held back only ~24,000. So under
+compaction `resource::room()` turns false far below the host cap — the compact
+descriptor heap and the per-view-heap 8 MB remap upload buffer eat the card's
+budget, so the texture queue stops filling and most textures never upload (they
+sample as the neutral stand-in — the wash-out). Geometry and the textures that do
+fit render correctly, so this is a **room/accounting** interaction, not a
+descriptor error. Next on this layer: account for the compaction buffers in
+`room()` / give the texture budget its own headroom under compaction, or measure
+with more texture budget than this 32 GB / 12 GB-VRAM PC can spare. **Eviction
+fencing** stays the separate heavy-scene piece. `LEONIDA_COMPACT_IDENTITY` and
+`_SKIP_TEXTURES` remain gated diagnostics.
 
 Kept draft, off by default, until the ON path renders under the cap and a
 heavy-scene run confirms the surfaces.
