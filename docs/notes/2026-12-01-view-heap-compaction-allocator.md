@@ -202,11 +202,23 @@ fires with the pass skipped); it is earlier — the read-path binding (the
 that runs from frame 1 under the cap. The texture-pass split is correct and
 necessary but cannot be validated until that earlier loss is fixed.
 
-Next (a dedicated session, no tight loop — two losses recorded): bisect the
-pre-world loss with the cap by toggling the read-path (does a run with the remap
-table bound but the shader `remap_index` forced to the identity still lose the
-device?), and check the remap-table root-SRV binding and `write_remap` bounds
-under a small cap. `LEONIDA_COMPACT_SKIP_TEXTURES` stays as a gated diagnostic.
+Ruled out by inspection: the remap buffer is `SLOT_STRIDES_COUNT` (2^21) dwords,
+null-filled at creation, matching the shader's clamp — so an unmapped or past-cap
+title slot reads the null slot (black), not out of bounds (garbage), and
+`write_remap` only skips writes past `title_count`, leaving those at null. The
+read path therefore yields black, not a device loss; the pre-world loss is not
+the remap-table sizing. And since a build with `mirror_after`/`table_entry`
+unfixed (the skip run) and this build with them fixed lose the device
+*identically*, the loss is in neither the texture pass nor those draw entries —
+it is the write-redirect or the relay/submission interaction under cap +
+compaction.
+
+Next (a dedicated session, no tight loop — two losses recorded): bisect with a
+switch that forces the shader `remap_index` to the identity while the host
+write-redirect and remap table stay on — if the loss persists, it is the
+write/submission side (the per-handle `mirror` writes, the `relay` async-submit
+fence); if it clears, the shader read. `LEONIDA_COMPACT_SKIP_TEXTURES` stays as a
+gated diagnostic.
 
 Kept draft, off by default, until the ON path renders under the cap and a
 heavy-scene run confirms the surfaces.
