@@ -287,15 +287,19 @@ The lit scene renders but detail textures are **washed out**. The diag texture
 line says why, and it is not a wrong descriptor: compaction uploaded only
 **920 MB** of textures with **143,249** slots "held back for room", while the
 same scene and the same `TEXTURE_BUDGET_MB=2500` cap **without** compaction
-uploaded **2,481 MB** (the budget full) and held back only ~24,000. So under
-compaction `resource::room()` turns false far below the host cap — the compact
-descriptor heap and the per-view-heap 8 MB remap upload buffer eat the card's
-budget, so the texture queue stops filling and most textures never upload (they
-sample as the neutral stand-in — the wash-out). Geometry and the textures that do
-fit render correctly, so this is a **room/accounting** interaction, not a
-descriptor error. Next on this layer: account for the compaction buffers in
-`room()` / give the texture budget its own headroom under compaction, or measure
-with more texture budget than this 32 GB / 12 GB-VRAM PC can spare. **Eviction
+uploaded **2,481 MB** (the budget full) and held back only ~24,000. The memory
+line pins it: under compaction the host texture copies reach **2566 MB** (over the
+2500 cap) with **"0 let go, 0 made again"**, while the card has room (8374 of
+10502 MB in use). Without compaction the same cap shows **7956 MB let go, 1116 MB
+remade** — the host copies are evicted and cycled as textures stream out, keeping
+room for new ones. So under compaction the host-copy eviction **never fires**
+(0 let go): the cap fills with copies that are never released, the queue stalls,
+and new textures sample the neutral stand-in — the wash-out. The fix is to make
+the host-copy release path (`texture_slot_gone` / stream-out detection) fire under
+compaction; it is likely gated by the physical/title slot handling the index split
+touched (a streamed-out slot not detected as gone at its physical slot). Geometry
+and the textures that did upload render correctly, so this is a **texture-copy
+eviction** bug, not a descriptor error. **Eviction
 fencing** stays the separate heavy-scene piece. `LEONIDA_COMPACT_IDENTITY` and
 `_SKIP_TEXTURES` remain gated diagnostics.
 
