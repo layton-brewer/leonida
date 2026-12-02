@@ -4626,9 +4626,13 @@ impl Host {
         // The ranges this submission's shaders may write, per copy.
         let declared: Vec<Declared> = declared.iter().filter(|(shadow, _)| shadow.carded()).cloned().collect();
         let declared = if crate::picked::lands() { crate::picked::with(declared, &picked.written) } else { declared };
-        // (Of a copy with a declared range here, that says it.)
-        let looked: Vec<&crate::picked::Range> =
-            picked.looked.iter().filter(|l| !declared.iter().any(|(s, _)| Arc::ptr_eq(s, &l.0))).collect();
+        // (Of a copy with a declared range here, that says it.) Membership in
+        // a set of the declared copies' addresses, not a scan per looked copy.
+        let looked: Vec<&crate::picked::Range> = not_among(
+            picked.looked.iter(),
+            declared.iter().map(|(s, _)| Arc::as_ptr(s) as usize),
+            |l| Arc::as_ptr(&l.0) as usize,
+        );
         // With the relay: the order of the queue is held from here until
         // what is taken is on the queue, and the taking is numbered.
         let mut order = relay().then(|| QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner()));
@@ -4650,6 +4654,9 @@ impl Host {
         // A copy whose shader writes are declared for the first time gets
         // its bytes from before, whole.
         let mut whole: Vec<Arc<crate::shadow::Shadow>> = Vec::new();
+        // The copies `dirty` already holds, by address (built at the first one
+        // declared for the first time), so a new one is tested in one look.
+        let mut in_dirty: Option<AddressSet> = None;
         for shadow in declared.iter().map(|d| &d.0).chain(looked.iter().map(|l| &l.0)) {
             if shadow.card_make_before(|size| {
                 let before = self.uav_buffer(crate::shadow::card_hash_bytes(size))?;
@@ -4657,7 +4664,9 @@ impl Host {
                 Some(before)
             }) {
                 whole.push(shadow.clone());
-                if !dirty.iter().any(|(s, _)| Arc::ptr_eq(s, shadow)) {
+                let set = in_dirty
+                    .get_or_insert_with(|| dirty.iter().map(|(s, _)| Arc::as_ptr(s) as usize).collect());
+                if set.insert(Arc::as_ptr(shadow) as usize) {
                     dirty.push((shadow.clone(), Vec::new()));
                 }
             }
@@ -4688,7 +4697,7 @@ impl Host {
                     // pass: a wait between each copy and its pass had the
                     // card do them one after the other.
                     let mut sent = Vec::new();
-                    let mut transitioned = Vec::new();
+                    let mut transitioned = AddressSet::default();
                     if let Some(own) = &own {
                         own.record(self, list, &dirty, |shadow| looks.as_ref().is_some_and(|l| l.hold(shadow)));
                     }
@@ -4708,8 +4717,7 @@ impl Host {
                         traffic::moved(traffic::UP, shadow.span(), ranges.iter().copied());
                         if own.is_none() && before.is_some() && !ranges.is_empty() {
                             let raw = shadow.buffer.as_raw();
-                            if !transitioned.contains(&raw) {
-                                transitioned.push(raw);
+                            if transitioned.insert(raw as usize) {
                                 sent.push(transition(
                                     &shadow.buffer,
                                     D3D12_RESOURCE_STATE_COPY_DEST,
@@ -8123,6 +8131,24 @@ fn next_epoch() -> u64 {
 /// A table by a copy's address.
 pub(crate) type ByCopy<T> = std::collections::HashMap<usize, T, std::hash::BuildHasherDefault<AddressHash>>;
 
+/// A set of our addresses (same hash as [`ByCopy`]). Membership in one look
+/// instead of a scan where a submission's copies were tested against
+/// thousands of others per frame ([`Host::card_before`]).
+pub(crate) type AddressSet = std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>;
+
+/// The `items` whose key is not among `among`, in their original order. Builds
+/// an [`AddressSet`] of `among` once and looks each item up in it, instead of
+/// scanning `among` per item (the same result as `items.filter(|i|
+/// !among.any(|a| a == key(i)))`, in O(n) not O(n·m)).
+fn not_among<T>(
+    items: impl Iterator<Item = T>,
+    among: impl Iterator<Item = usize>,
+    key: impl Fn(&T) -> usize,
+) -> Vec<T> {
+    let set: AddressSet = among.collect();
+    items.filter(|i| !set.contains(&key(i))).collect()
+}
+
 /// A hash for addresses of ours: the bits that tell them apart, spread. The
 /// tables it serves are asked 40,000 times a frame, and hold no one's keys
 /// but our own.
@@ -11250,6 +11276,32 @@ mod spare {
         assert_eq!(gone.iter().map(|g| g.0).collect::<Vec<_>>(), vec![1, 2], "the oldest go");
         assert_eq!(spare.bytes, 4);
         assert_eq!(spare.take(4), Some(3));
+    }
+}
+
+#[cfg(test)]
+mod not_among_tests {
+    use super::not_among;
+
+    // `not_among` must give exactly what the old per-item scan gave, in order.
+    fn by_scan(items: &[(usize, char)], among: &[usize]) -> Vec<(usize, char)> {
+        items.iter().filter(|i| !among.iter().any(|&a| a == i.0)).copied().collect()
+    }
+
+    #[test]
+    fn not_among_matches_the_scan_in_order() {
+        let cases: &[(&[(usize, char)], &[usize])] = &[
+            (&[(1, 'a'), (2, 'b'), (3, 'c')], &[2]),
+            (&[(1, 'a'), (2, 'b'), (3, 'c')], &[]),
+            (&[(1, 'a'), (2, 'b'), (3, 'c')], &[1, 2, 3]),
+            // Repeats and overlaps in `among`, and a repeated item key.
+            (&[(5, 'x'), (5, 'y'), (6, 'z'), (7, 'w')], &[5, 5, 7]),
+            (&[], &[9]),
+        ];
+        for &(items, among) in cases {
+            let got = not_among(items.iter().copied(), among.iter().copied(), |i| i.0);
+            assert_eq!(got, by_scan(items, among), "items={items:?} among={among:?}");
+        }
     }
 }
 
