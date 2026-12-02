@@ -125,6 +125,38 @@ already makes).
 
 One card, one scene, and the batch-path share is still unmeasured on a run.
 
+## Measured on the game: page-mapping is not the prep bottleneck under nvidia-swap
+
+Two runs now completed (RTX 5070, `base,nvidia-swap`, `LEONIDA_TEXTURE_BUDGET_MB=2500`
++ `LEONIDA_ALLOCATOR_TRIM=1` to fit the working set in 32 GB so the host low-memory
+reaper does not kill them; first world minute, ~270 s), and they overturn the premise
+that P-4 is the ~18 ms prep wall:
+
+- **The batch path is not used here.** `side_by_side()` returns 1 whenever `SOFT_VIEWS`
+  is set, and `nvidia-swap` sets it. So page maps take the single-threaded soft/lazy
+  view path, not `change`; the `MB` counter stayed 0 even with `LEONIDA_MAP_THREADS=8`.
+  Batch coalescing is moot for this profile.
+- **The page-mapping syscalls are cheap.** Over 270 s: ~366 k pages, unmap 3.5 s,
+  map 1.3 s, split 0.5 s, total map-copy time ~8.7 s — about **1.5 ms per frame
+  equivalent**, and it runs on the title's below-normal **streaming thread**
+  (`lift_thread`), off the frame's prep path. `SOFT_VIEWS` defers real view creation,
+  so the per-page view cost the earlier breakdown feared is not paid on the frame.
+- **Prep is copies, not page mapping.** The diag frame line on world frames:
+  prep 13–25 ms = **copies 5–11 ms** (title-memory copies, P-3) + textures 0.2–1 ms +
+  heap-buffer pass ~1 ms + ~8 ms unitemised; page mapping is not in it. The GPU is
+  ~27 ms when the frame is GPU-bound. So the smoothness levers are copies (P-3) and the
+  GPU, not P-4 page-mapping.
+
+**P-4 verdict:** on this card and profile, page-mapping view work is neither the prep
+cost nor on the critical path, and the title's single-page, no-run aliases leave
+nothing to coalesce on any path. A page-mapping coalescer would not measurably help
+smoothness. The `MB` counter stays as a gated diagnostic for a `SOFT_VIEWS`-off build,
+where the batch `change` path is used; the redundant-remap counter likewise. The
+earlier "~18 ms of prep is page-mapping" figure was a misattribution of the unitemised
+prep share. (The `TEXTURE_BUDGET_MB` cap needed to survive the run also inflates GPU
+and copies by re-streaming textures, so these are an upper bound; the memory
+constraint, P-8, is the real limiter.)
+
 ## Validation
 
 - `cargo clippy -p leonida-hle --all-targets` and `--all-features` clean;
