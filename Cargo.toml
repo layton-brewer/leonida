@@ -55,6 +55,9 @@ all = { level = "warn", priority = -1 }
 # sliced_string_as_bytes, manual_clamp, implicit_saturating_sub, min_max, and
 # undocumented_unsafe_blocks (115 unsafe blocks given SAFETY comments).
 undocumented_unsafe_blocks = "warn"
+# 2 nested matches collapsed into if-let chains (opt.rs bitcast bound, host.rs
+# texture-due step).
+collapsible_match = "warn"
 # Still let through (deferred to their own follow-ups; counts under
 # --all-features, 2026-11-29, docs/notes/2026-11-29-c5-lints.md):
 # 15 indexed loops, several indexing more than one slice, in the translator
@@ -62,8 +65,6 @@ undocumented_unsafe_blocks = "warn"
 needless_range_loop = "allow"
 # 27 chunks_exact / chunks_exact_mut call sites.
 chunks_exact_to_as_chunks = "allow"
-# 2 sites whose fixes turn on match binding modes and a guard borrow.
-collapsible_match = "allow"
 
 [profile.dev.package."*"]
 # Dependencies (hashing, parsing) are hot paths when chewing through

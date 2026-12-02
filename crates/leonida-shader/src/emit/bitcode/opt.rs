@@ -455,13 +455,17 @@ impl Module {
         let held = |b: f32| (b < 126.0).then_some(b);
         match &self.insts[i as usize].op {
             Op::Cast(Cast::UiToFp | Cast::SiToFp, _) => Some(32.0),
-            Op::Cast(Cast::Bitcast, x) => match *x {
-                V::Inst(j) => match self.insts[j as usize].op {
-                    Op::Cast(Cast::Bitcast, y) if self.type_of(y) == self.type_of(v) => of(y),
-                    _ => None,
-                },
-                _ => None,
-            },
+            // A bitcast of a same-type bitcast undoes it; carry its bound through.
+            Op::Cast(Cast::Bitcast, x) => {
+                if let V::Inst(j) = *x
+                    && let Op::Cast(Cast::Bitcast, y) = self.insts[j as usize].op
+                    && self.type_of(y) == self.type_of(v)
+                {
+                    of(y)
+                } else {
+                    None
+                }
+            }
             Op::Bin(Bin::Mul, a, b) => held(of(*a)? + of(*b)?),
             Op::Bin(Bin::Add | Bin::Sub, a, b) => held(of(*a)?.max(of(*b)?) + 1.0),
             Op::Select(_, a, b) => Some(of(*a)?.max(of(*b)?)),
