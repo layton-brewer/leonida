@@ -244,6 +244,11 @@ pub(crate) struct Shader {
     pub root_srvs: Vec<(u8, V)>,
     /// Root UAVs (raw buffers) read or written, likewise.
     pub root_uavs: Vec<(u8, V)>,
+    /// View-heap compaction: the physical slot computed for a title-slot index
+    /// in a block ([`remap_index`]), so a block that reads the same index more
+    /// than once loads `SLOT_REMAP` for it once. Keyed by `(block, index)` so a
+    /// cached value is only reused where it dominates.
+    remap_cache: std::collections::HashMap<(usize, V), V>,
     pub flags: u64,
     /// Heap handles made with a non-uniform index.
     pub nonuniform_handles: u32,
@@ -303,6 +308,7 @@ impl Shader {
             root_cbvs: Vec::new(),
             root_srvs: Vec::new(),
             root_uavs: Vec::new(),
+            remap_cache: std::collections::HashMap::new(),
             flags: 0,
             nonuniform_handles: 0,
             threads: None,
@@ -427,6 +433,11 @@ impl Shader {
         if !view_heap_compact() {
             return index;
         }
+        // Read the table once per index in a block (pixel programs sample the
+        // same slot many times): the cached op is in this block, so it dominates.
+        if let Some(&cached) = self.remap_cache.get(&(block, index)) {
+            return cached;
+        }
         // Root view: no bounds of its own; keep the read inside the table.
         let last = self.m.i32(SLOT_STRIDES_COUNT - 1);
         let i32t = self.t.i32;
@@ -440,7 +451,9 @@ impl Shader {
         let align = self.m.i32(4);
         let r = self.op(block, "rawBufferLoad.f32", Attr::ReadOnly, self.t.res_ret, 139, &[h, byte, iu, mask, align]);
         let f = self.m.extract(block, r, 0);
-        self.m.cast(block, Cast::Bitcast, f, i32t)
+        let physical = self.m.cast(block, Cast::Bitcast, f, i32t);
+        self.remap_cache.insert((block, index), physical);
+        physical
     }
 
     /// The handle of the root UAV (a raw buffer) of root parameter `slot`:
